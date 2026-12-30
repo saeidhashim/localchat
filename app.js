@@ -289,6 +289,11 @@
     else body.appendChild(caret);
   }
 
+  function clearCaret(body) {
+    const existing = body.querySelector('.cur');
+    if (existing) existing.remove();
+  }
+
   function renderThread() {
     ui.thread.innerHTML = '';
     const list = messages();
@@ -560,9 +565,8 @@
       turn.appendChild(body);
       if (!text && failure) {
         body.innerHTML = '<p class="err">' + esc(failure) + '</p>';
-      } else {
-        setCaret(body);
       }
+      clearCaret(body);
       turn.appendChild(actsNode(null, true));
 
       if (text) messages().push({ role: 'assistant', content: text });
