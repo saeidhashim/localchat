@@ -12,7 +12,7 @@
   const ui = {
     thread: $('thread'), input: $('input'), send: $('send'), chip: $('chip'),
     chipname: $('chipname'), count: $('count'), menu: $('menu'), host: $('host'),
-    streamstate: $('streamstate'), newchat: $('newchat'), keys: $('keys'),
+    newchat: $('newchat'), keys: $('keys'),
     offline: $('offline'), oretry: $('oretry'), ohint: $('ohint'), bar: $('bar'),
     newchatkey: $('newchatkey')
   };
@@ -91,34 +91,148 @@
       .replace(/"/g, '&quot;');
   }
 
-  function inline(str) {
-    return str
-      .replace(/`([^`\n]+)`/g, (m, code) => '<code>' + code + '</code>')
-      .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  function inlineFmt(text) {
+    let out = esc(text);
+    out = out.replace(/`([^`\n]+)`/g, (m, code) => '<code>' + code + '</code>');
+    out = out.replace(/\*\*\*([^*\n]+)\*\*\*/g, '<strong><em>$1</em></strong>');
+    out = out.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em>$2</em>');
+    out = out.replace(/(^|[^_\w])_([^_\n]+)_(?![\w_])/g, '$1<em>$2</em>');
+    out = out.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+    out = out.replace(
+      /\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g,
+      '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>'
+    );
+    return out;
   }
 
-  function renderMarkdown(text) {
-    const parts = String(text).split('```');
+  function codeBlock(lang, code) {
+    return (
+      '<div class="code"><div class="codehead mono"><span>' + esc(lang || 'code') +
+      '</span><button class="mono" data-copycode="1">COPY</button></div><pre><code>' +
+      esc(code) + '</code></pre></div>'
+    );
+  }
+
+  function splitRow(row) {
+    return row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim());
+  }
+
+  function renderMarkdown(src) {
+    const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
     let html = '';
-    for (let i = 0; i < parts.length; i += 1) {
-      const part = parts[i];
-      if (i % 2 === 1) {
-        const nl = part.indexOf('\n');
-        const lang = nl >= 0 ? part.slice(0, nl).trim() : '';
-        const code = (nl >= 0 ? part.slice(nl + 1) : part).replace(/\n$/, '');
-        html +=
-          '<div class="code"><div class="codehead mono"><span>' + esc(lang || 'code') +
-          '</span><button class="mono" data-copycode="1">COPY</button></div><pre><code>' +
-          esc(code) + '</code></pre></div>';
-      } else {
-        const blocks = part.split(/\n{2,}/);
-        for (const block of blocks) {
-          const trimmed = block.trim();
-          if (!trimmed) continue;
-          html += '<p>' + inline(esc(trimmed)) + '</p>';
-        }
+    let para = [];
+    let i = 0;
+
+    const flush = () => {
+      if (para.length) {
+        const text = para.join('\n').trim();
+        if (text) html += '<p>' + inlineFmt(text) + '</p>';
       }
+      para = [];
+    };
+
+    while (i < lines.length) {
+      const line = lines[i];
+
+      const fence = line.match(/^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/);
+      if (fence) {
+        flush();
+        const mark = fence[1][0];
+        const lang = fence[2] || '';
+        i += 1;
+        const body = [];
+        const closeRe = new RegExp('^\\s*' + (mark === '`' ? '`{3,}' : '~{3,}') + '\\s*$');
+        while (i < lines.length && !closeRe.test(lines[i])) {
+          body.push(lines[i]);
+          i += 1;
+        }
+        i += 1;
+        html += codeBlock(lang, body.join('\n'));
+        continue;
+      }
+
+      const heading = line.match(/^\s{0,3}(#{1,6})\s+(.*)$/);
+      if (heading) {
+        flush();
+        const level = Math.min(heading[1].length, 4);
+        html += '<h' + level + '>' + inlineFmt(heading[2].trim()) + '</h' + level + '>';
+        i += 1;
+        continue;
+      }
+
+      if (/^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line)) {
+        flush();
+        html += '<hr>';
+        i += 1;
+        continue;
+      }
+
+      if (/^\s{0,3}>\s?/.test(line)) {
+        flush();
+        const quoted = [];
+        while (i < lines.length && /^\s{0,3}>\s?/.test(lines[i])) {
+          quoted.push(lines[i].replace(/^\s{0,3}>\s?/, ''));
+          i += 1;
+        }
+        html += '<blockquote>' + renderMarkdown(quoted.join('\n')) + '</blockquote>';
+        continue;
+      }
+
+      if (
+        line.includes('|') &&
+        i + 1 < lines.length &&
+        /^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(lines[i + 1])
+      ) {
+        flush();
+        const head = splitRow(line);
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) {
+          rows.push(splitRow(lines[i]));
+          i += 1;
+        }
+        html +=
+          '<table><thead><tr>' + head.map((c) => '<th>' + inlineFmt(c) + '</th>').join('') +
+          '</tr></thead><tbody>' +
+          rows.map((r) => '<tr>' + r.map((c) => '<td>' + inlineFmt(c) + '</td>').join('') + '</tr>').join('') +
+          '</tbody></table>';
+        continue;
+      }
+
+      const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+      if (item) {
+        flush();
+        const ordered = /\d/.test(item[2]);
+        const baseIndent = item[1].length;
+        html += ordered ? '<ol>' : '<ul>';
+        while (i < lines.length) {
+          const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+          if (m) {
+            const sub = m[1].length > baseIndent + 1 ? ' class="sub"' : '';
+            html += '<li' + sub + '>' + inlineFmt(m[3]) + '</li>';
+            i += 1;
+          } else if (lines[i].trim() && /^\s{2,}\S/.test(lines[i]) && /<\/li>$/.test(html)) {
+            html = html.replace(/<\/li>$/, ' ' + inlineFmt(lines[i].trim()) + '</li>');
+            i += 1;
+          } else {
+            break;
+          }
+        }
+        html += ordered ? '</ol>' : '</ul>';
+        continue;
+      }
+
+      if (!line.trim()) {
+        flush();
+        i += 1;
+        continue;
+      }
+
+      para.push(line);
+      i += 1;
     }
+    flush();
     return html;
   }
 
@@ -197,6 +311,7 @@
   function stick() {
     ui.thread.scrollTop = ui.thread.scrollHeight;
     S.stick = true;
+    ui.thread.classList.toggle('faded', ui.thread.scrollTop > 6);
   }
 
   function nearBottom() {
@@ -273,10 +388,6 @@
   function paintConnection() {
     const offline = S.checked && !S.online;
     ui.offline.hidden = !offline;
-    ui.streamstate.textContent = offline ? 'STREAM OFF' : 'STREAM ON';
-    ui.streamstate.classList.toggle('warn', offline);
-    ui.host.textContent = offline ? 'NOT REACHABLE' : '127.0.0.1:11434';
-    ui.host.classList.toggle('warn', offline);
     ui.send.disabled = S.streaming ? false : (!S.online && S.checked) || !model();
   }
 
@@ -574,6 +685,7 @@
 
   ui.thread.addEventListener('scroll', () => {
     S.stick = nearBottom();
+    ui.thread.classList.toggle('faded', ui.thread.scrollTop > 6);
   });
 
   ui.thread.addEventListener('click', (event) => {

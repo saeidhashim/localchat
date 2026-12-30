@@ -4,17 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>localchat</title>
+<title>Chat</title>
 <link rel="stylesheet" href="fonts/fonts.css">
 <link rel="stylesheet" href="app.css">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23040406'/%3E%3Cellipse cx='16' cy='21' rx='11' ry='5' fill='%23ffffff' opacity='.9'/%3E%3C/svg%3E">
 </head>
 <body>
 <div class="app">
-  <div class="falloff"></div><div class="lamp"></div><div class="lampcore"></div>
 
   <header>
-    <div class="wm mono" id="brand">LOCALCHAT</div>
     <div class="hright mono">
       <button class="hbtn" id="newchat" title="New chat">NEW CHAT</button>
       <span class="kbd" id="newchatkey">CTRL K</span>
@@ -40,6 +38,7 @@
     </div>
 
     <div class="composer">
+      <div class="glow" aria-hidden="true"><div class="pool"></div><div class="grain"></div></div>
       <div class="bar" id="bar">
         <textarea id="input" rows="1" placeholder="Message…" spellcheck="false" autocomplete="off"></textarea>
         <div class="keys mono" id="keys">ENTER</div>
@@ -47,7 +46,6 @@
           <svg viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></svg>
         </button>
       </div>
-      <div class="under mono"><span id="streamstate">STREAM ON</span><span id="host">127.0.0.1:11434</span></div>
     </div>
   </main>
 </div>
