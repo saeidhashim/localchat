@@ -190,7 +190,7 @@ p code{
 .offline[hidden]{display:none}
 .ohead{font-size:9px;letter-spacing:.26em;color:#8A8A98}
 .obody{font-size:13.5px;color:#B9B9C6;font-weight:300;max-width:80%}
-.ohint{font-size:8px;letter-spacing:.14em;color:#3E3E4A;line-height:1.9;max-width:88%;word-break:break-all}
+.ohint{font-size:8.5px;letter-spacing:.14em;color:#565664;line-height:1.9;max-width:88%;word-break:break-all}
 .oretry{
   margin-top:6px;height:30px;padding:0 15px;border-radius:99px;
   border:1px solid rgba(255,255,255,.16);font-size:8.5px;letter-spacing:.2em;color:#DADAE4;
