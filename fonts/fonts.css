@@ -1,0 +1,15 @@
+/* Self-hosted, latin subsets, so the page looks the same offline and on any host. */
+@font-face{
+  font-family:'Inter Tight';
+  font-style:normal;
+  font-weight:200 700;
+  font-display:swap;
+  src:url(InterTight.woff2) format('woff2');
+}
+@font-face{
+  font-family:'JetBrains Mono';
+  font-style:normal;
+  font-weight:400;
+  font-display:swap;
+  src:url(JetBrainsMono.woff2) format('woff2');
+}
