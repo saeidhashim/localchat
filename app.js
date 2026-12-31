@@ -14,17 +14,25 @@
     chipname: $('chipname'), count: $('count'), menu: $('menu'), host: $('host'),
     newchat: $('newchat'), keys: $('keys'),
     offline: $('offline'), oretry: $('oretry'), ohint: $('ohint'), bar: $('bar'),
+    ohead: $('ohead'), obody: $('obody'), ohcode: $('ohcode'), ohcopy: $('ohcopy'),
+    queued: $('queued'), queuedtext: $('queuedtext'),
     newchatkey: $('newchatkey')
   };
 
   const S = {
     models: [],
+    loaded: [],            // from /api/ps: what is actually in memory
+    modelsAt: 0,           // when the list was last fetched
     online: false,
     streaming: false,
+    stopped: false,
     abort: null,
     stick: true,
     mode: 'json',          // 'json' -> 'text' fallback if the browser blocks the preflight
-    checked: false
+    checked: false,
+    bootAt: Date.now(),
+    queued: '',            // one message waiting for the reply to close (1.10)
+    pending: ''            // typed before the first check answered (147)
   };
 
   /* ---------------- storage ---------------- */
@@ -68,17 +76,71 @@
         .slice(0, MAX_HISTORY);
     }
     if (!store.current.model) store.current.model = store.settings.model;
+    store.rev = typeof data.rev === 'number' ? data.rev : 0;
   }
 
   function saveStore() {
     try {
+      store.rev = (store.rev || 0) + 1;
       localStorage.setItem(KEY, JSON.stringify(store));
+      return true;
     } catch (err) {
-      /* quota or private mode: the session still works, it just won't persist */
+      storageNotice();
+      return false;
     }
   }
 
+  // 10.19: a save that fails says so, once, at the foot of the thread
+  let warned = false;
+  function storageNotice() {
+    if (warned || !ui.thread) return;
+    warned = true;
+    const row = document.createElement('div');
+    row.className = 'notice mono';
+    row.textContent = 'NOT SAVED · THIS CHAT WILL BE GONE AFTER A RELOAD';
+    ui.thread.appendChild(row);
+  }
+
   const messages = () => store.current.messages;
+
+  /* 119: a second tab writes the same key. Keep both, never overwrite blind. */
+  function mergeExternal(incoming) {
+    const seen = new Map();
+    const keep = (chat) => {
+      if (!chat || !Array.isArray(chat.messages) || !chat.id) return;
+      const prev = seen.get(chat.id);
+      if (!prev || chat.messages.length > prev.messages.length) seen.set(chat.id, chat);
+    };
+    store.history.forEach(keep);
+    keep(store.current);
+    (incoming.history || []).forEach(keep);
+    keep(incoming.current);
+
+    const mine = store.current;
+    const merged = seen.get(mine.id);
+    if (merged && merged.messages.length > mine.messages.length && !S.streaming) {
+      store.current = merged;
+      renderThread();
+    }
+    const others = Array.from(seen.values())
+      .filter((c) => c.id !== store.current.id)
+      .sort((a, b) => (b.created || 0) - (a.created || 0));
+    store.history = others.slice(0, MAX_HISTORY);
+    store.rev = Math.max(store.rev || 0, incoming.rev || 0);
+
+    let next = '';
+    try {
+      next = JSON.stringify(store);
+    } catch (err) {
+      return;
+    }
+    if (next === localStorage.getItem(KEY)) return; // nothing new: stop the loop here
+    saveStore();
+    if (!S.streaming) {
+      renderThread();
+      paintPicker();
+    }
+  }
   const model = () => store.settings.model || store.current.model || null;
 
   /* ---------------- text ---------------- */
@@ -244,18 +306,21 @@
     const copy = document.createElement('button');
     copy.textContent = 'COPY';
     copy.dataset.copy = '1';
+    copy.tabIndex = -1; // 149: the row is reachable from its own turn, not from the page
     acts.appendChild(copy);
     const retry = document.createElement('button');
     retry.textContent = 'RETRY';
     retry.dataset.retry = '1';
+    retry.tabIndex = -1;
     if (!isLastAssistant) retry.classList.add('gone');
     acts.appendChild(retry);
     return acts;
   }
 
-  function userNode(text) {
+  function userNode(text, index) {
     const turn = document.createElement('div');
     turn.className = 'turn u';
+    if (typeof index === 'number') turn.dataset.idx = String(index);
     const bub = document.createElement('div');
     bub.className = 'bub';
     bub.textContent = text;
@@ -267,6 +332,7 @@
     const options = opts || {};
     const turn = document.createElement('div');
     turn.className = 'turn a';
+    if (typeof options.index === 'number') turn.dataset.idx = String(options.index);
     const body = document.createElement('div');
     body.className = 'body';
     if (options.error) {
@@ -275,6 +341,12 @@
       body.innerHTML = renderMarkdown(text);
     }
     turn.appendChild(body);
+    if (options.stopped || options.retried) {
+      const mark = document.createElement('div');
+      mark.className = 'mark mono';
+      mark.textContent = options.stopped ? 'STOPPED' : 'REPLACED';
+      turn.appendChild(mark);
+    }
     if (!options.streaming) turn.appendChild(actsNode(null, !!options.acts));
     return turn;
   }
@@ -303,10 +375,16 @@
     })();
     list.forEach((msg, i) => {
       if (msg.role === 'user') {
-        ui.thread.appendChild(userNode(msg.content));
+        ui.thread.appendChild(userNode(msg.content, i));
       } else {
         ui.thread.appendChild(
-          assistantNode(msg.content, { error: msg.error, acts: i === lastAssistant })
+          assistantNode(msg.content, {
+            error: msg.error,
+            stopped: msg.stopped,
+            retried: msg.retried,
+            index: i,
+            acts: i === lastAssistant
+          })
         );
       }
     });
@@ -331,6 +409,10 @@
     return { signal: ctrl.signal, done: () => clearTimeout(timer) };
   }
 
+  let retryTimer = 0;
+  let retryStep = 0;
+  const BACKOFF = [2000, 4000, 8000, 30000];
+
   async function fetchModels() {
     const guard = withTimeout(4000);
     try {
@@ -345,15 +427,44 @@
         .map((m) => m && (m.name || m.model))
         .filter(Boolean)
         .sort((a, b) => a.localeCompare(b));
+      S.modelsAt = Date.now();
+      retryStep = 0;
+      clearTimeout(retryTimer);
       setOnline(true, names);
+      fetchLoaded();
     } catch (err) {
       setOnline(false, []);
+      // 147: a cold start is not a dead server. Ask again, quietly, backing off.
+      clearTimeout(retryTimer);
+      const wait = BACKOFF[Math.min(retryStep, BACKOFF.length - 1)];
+      retryStep += 1;
+      retryTimer = setTimeout(fetchModels, wait);
     } finally {
       guard.done();
     }
   }
 
+  // 146: the count beside the chip is about memory, so it asks the endpoint that knows
+  async function fetchLoaded() {
+    try {
+      const res = await fetch(OLLAMA + '/api/ps', { mode: 'cors', cache: 'no-store' });
+      if (!res.ok) return;
+      const data = await res.json();
+      S.loaded = (data.models || []).map((m) => m && (m.name || m.model)).filter(Boolean);
+      paintPicker();
+    } catch (err) {
+      /* older Ollama builds have no /api/ps; the count just stays installed-only */
+    }
+  }
+
+  // 146: the list is asked for again at the moments he is looking at it
+  function refreshModelsSoon() {
+    if (S.streaming) return;
+    if (!S.online || Date.now() - S.modelsAt > 30000) fetchModels();
+  }
+
   function setOnline(online, models) {
+    const was = S.online;
     S.online = online;
     S.checked = true;
     if (online) {
@@ -367,10 +478,12 @@
       }
     } else {
       S.models = [];
+      S.loaded = [];
     }
     paintPicker();
     paintConnection();
     if (ui.menu.hidden === false) buildMenu();
+    drainQueue();
   }
 
   function paintPicker() {
@@ -385,14 +498,24 @@
       ui.count.classList.add('clickable');
     } else {
       const n = S.models.length;
-      ui.count.textContent = n === 1 ? '1 MODEL LOADED' : n + ' MODELS LOADED';
+      const loaded = S.loaded.length;
+      const installed = n === 1 ? '1 MODEL' : n + ' MODELS';
+      ui.count.textContent = loaded ? installed + ' · ' + loaded + ' LOADED' : installed;
       ui.count.classList.remove('clickable');
     }
   }
 
+  // 147: for the first ten seconds the app is waiting, not reporting
   function paintConnection() {
     const offline = S.checked && !S.online;
+    const waiting = offline && Date.now() - S.bootAt < 10000;
     ui.offline.hidden = !offline;
+    if (offline) {
+      ui.ohead.textContent = waiting ? 'WAITING FOR OLLAMA' : "OLLAMA ISN'T ANSWERING";
+      ui.obody.textContent = waiting
+        ? 'A cold start can take a few seconds. Still trying.'
+        : 'Start Ollama on this computer, then try again.';
+    }
     ui.send.disabled = S.streaming ? false : (!S.online && S.checked) || !model();
   }
 
@@ -471,10 +594,12 @@
     }
   }
 
-  async function streamChat(onDelta, signal) {
+  async function streamChat(sentModel, onDelta, signal) {
     const payload = {
-      model: model(),
-      messages: messages().map((m) => ({ role: m.role, content: m.content })),
+      model: sentModel,
+      messages: messages()
+        .filter((m) => !m.error && !m.retried && m.content)
+        .map((m) => ({ role: m.role, content: m.content })),
       stream: true
     };
     const res = await post('/api/chat', payload, signal);
@@ -517,6 +642,9 @@
     }
   }
 
+  const chatById = (id) =>
+    store.current.id === id ? store.current : store.history.find((c) => c.id === id) || null;
+
   async function runChat() {
     if (S.streaming) return;
     if (!model()) {
@@ -524,7 +652,12 @@
       return;
     }
 
+    // 143: the reply belongs to the chat that asked for it, by identity, not by position
+    const chatId = store.current.id;
+    const sentModel = model();
+
     S.streaming = true;
+    S.stopped = false;
     S.abort = new AbortController();
     paintConnection();
     setSendIcon(true);
@@ -544,12 +677,14 @@
     };
 
     try {
-      await streamChat((chunk) => {
+      await streamChat(sentModel, (chunk) => {
         text += chunk;
         if (!frame) frame = requestAnimationFrame(paint);
       }, S.abort.signal);
     } catch (err) {
-      if (!err || err.name !== 'AbortError') {
+      if (err && err.name === 'AbortError') {
+        S.stopped = true; // 150: a stopped reply is its own state, not a finished one
+      } else {
         failure = err && err.message ? err.message : 'Something went wrong.';
         if (!S.online || /fetch|network|Failed/i.test(failure)) {
           failure = "Ollama isn't answering at 127.0.0.1:11434.";
@@ -567,18 +702,32 @@
         body.innerHTML = '<p class="err">' + esc(failure) + '</p>';
       }
       clearCaret(body);
+      if (S.stopped && text) {
+        const mark = document.createElement('div');
+        mark.className = 'mark mono';
+        mark.textContent = 'STOPPED';
+        turn.appendChild(mark);
+      }
       turn.appendChild(actsNode(null, true));
 
-      if (text) messages().push({ role: 'assistant', content: text });
-      else if (failure) messages().push({ role: 'assistant', content: failure, error: true });
+      const target = chatById(chatId);
+      if (target) {
+        const record = { role: 'assistant', content: text || failure || '', model: sentModel };
+        if (!text && failure) record.error = true;
+        if (S.stopped && text) record.stopped = true;
+        if (text || failure) target.messages.push(record);
+        if (target === store.current) turn.dataset.idx = String(target.messages.length - 1);
+      }
       saveStore();
 
       S.streaming = false;
+      S.stopped = false;
       S.abort = null;
       setSendIcon(false);
       paintConnection();
       refreshActs();
       if (S.stick) ui.thread.scrollTop = ui.thread.scrollHeight;
+      drainQueue();
     }
   }
 
@@ -602,18 +751,42 @@
   function submit() {
     const text = ui.input.value.trim();
     if (!text) return;
-    if (S.streaming) return;
-    if (!S.online) {
-      paintConnection();
+    // 1.10 / 147: never drop a sentence he has already written
+    if (S.streaming || !S.checked || !S.online) {
+      queueMessage(text);
+      if (!S.checked) paintPicker();
       return;
     }
     messages().push({ role: 'user', content: text });
     saveStore();
-    ui.thread.appendChild(userNode(text));
+    ui.thread.appendChild(userNode(text, messages().length - 1));
     ui.input.value = '';
     grow();
     stick();
     runChat();
+  }
+
+  function queueMessage(text) {
+    S.queued = text;
+    ui.input.value = '';
+    grow();
+    paintQueue();
+  }
+
+  function paintQueue() {
+    if (!ui.queued) return;
+    ui.queued.hidden = !S.queued;
+    if (S.queued) ui.queuedtext.textContent = S.queued;
+  }
+
+  function drainQueue() {
+    if (!S.queued || S.streaming || !S.online || !S.checked) return;
+    const next = S.queued;
+    S.queued = '';
+    paintQueue();
+    ui.input.value = next;
+    grow();
+    submit();
   }
 
   function stopStream() {
@@ -623,8 +796,15 @@
   function retryLast() {
     if (S.streaming) return;
     const list = messages();
-    while (list.length && list[list.length - 1].role === 'assistant') list.pop();
-    if (!list.length || list[list.length - 1].role !== 'user') return;
+    if (!list.length) return;
+    // 150: an incomplete reply is dropped; a complete one is kept and replaced
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      if (list[i].role !== 'assistant') break;
+      if (list[i].stopped || list[i].error) list.splice(i, 1);
+      else list[i].retried = true;
+    }
+    const lastUser = list.map((m) => m.role).lastIndexOf('user');
+    if (lastUser === -1) return;
     saveStore();
     renderThread();
     runChat();
@@ -648,7 +828,6 @@
     grow();
     ui.input.focus();
   }
-
   /* ---------------- misc ui ---------------- */
 
   async function copyText(text, btn) {
@@ -695,10 +874,12 @@
   ui.thread.addEventListener('click', (event) => {
     const copyBtn = event.target.closest('[data-copy]');
     if (copyBtn) {
+      // 148: the store holds the reply as it was written; the DOM holds the rendering
       const turn = copyBtn.closest('.turn');
-      const bubble = turn.querySelector('.bub');
-      const body = turn.querySelector('.body');
-      copyText(bubble ? bubble.textContent : body ? body.innerText : '', copyBtn);
+      const idx = turn && turn.dataset.idx;
+      const msg = idx != null ? messages()[Number(idx)] : null;
+      const fallback = turn ? turn.querySelector('.bub') || turn.querySelector('.body') : null;
+      copyText(msg ? msg.content : fallback ? fallback.textContent : '', copyBtn);
       return;
     }
     const codeBtn = event.target.closest('[data-copycode]');
@@ -726,8 +907,10 @@
 
   ui.chip.addEventListener('click', (event) => {
     event.stopPropagation();
-    if (ui.menu.hidden) openMenu();
-    else closeMenu();
+    if (ui.menu.hidden) {
+      refreshModelsSoon();
+      openMenu();
+    } else closeMenu();
   });
 
   ui.menu.addEventListener('click', (event) => {
@@ -742,12 +925,61 @@
     }
   });
 
+  ui.ohcopy.addEventListener('click', () => copyText(ui.ohcode.textContent, ui.ohcopy));
+
   ui.oretry.addEventListener('click', () => {
     ui.count.textContent = 'CHECKING…';
     fetchModels();
   });
 
   ui.newchat.addEventListener('click', newChat);
+
+  /* 149: the thread is one tab stop; arrows walk the turns inside it */
+  function turnList() {
+    return Array.from(ui.thread.querySelectorAll('.turn'));
+  }
+
+  function focusTurnAt(index) {
+    const list = turnList();
+    if (!list.length) return;
+    const at = Math.max(0, Math.min(index, list.length - 1));
+    list.forEach((node, i) => {
+      node.classList.toggle('focus-turn', i === at);
+      node.querySelectorAll('.acts button').forEach((btn) => {
+        btn.tabIndex = i === at && !btn.classList.contains('gone') ? 0 : -1;
+      });
+    });
+    const node = list[at];
+    node.tabIndex = -1;
+    node.focus({ preventScroll: true });
+    const box = ui.thread.getBoundingClientRect();
+    const r = node.getBoundingClientRect();
+    if (r.top < box.top + 8) ui.thread.scrollTop -= box.top + 8 - r.top;
+    else if (r.bottom > box.bottom - 8) ui.thread.scrollTop += r.bottom - box.bottom + 8;
+  }
+
+  function currentTurnIndex() {
+    const list = turnList();
+    const active = document.activeElement;
+    return list.findIndex((n) => n === active || n.contains(active));
+  }
+
+  ui.thread.addEventListener('keydown', (event) => {
+    const list = turnList();
+    if (!list.length) return;
+    const at = currentTurnIndex();
+    const page = Math.max(80, ui.thread.clientHeight - 80);
+    const go = (i) => { event.preventDefault(); focusTurnAt(i); };
+    switch (event.key) {
+      case 'ArrowDown': return go(at < 0 ? 0 : at + 1);
+      case 'ArrowUp': return go(at < 0 ? list.length - 1 : at - 1);
+      case 'PageDown': event.preventDefault(); ui.thread.scrollTop += page; return;
+      case 'PageUp': event.preventDefault(); ui.thread.scrollTop -= page; return;
+      case 'Home': return go(0);
+      case 'End': return go(list.length - 1);
+      default: return;
+    }
+  });
 
   document.addEventListener('click', (event) => {
     if (!ui.menu.hidden && !event.target.closest('.picker')) closeMenu();
@@ -761,7 +993,11 @@
     }
     if (event.key === 'Escape') {
       if (!ui.menu.hidden) closeMenu();
-      else if (S.streaming) stopStream();
+      else if (S.queued) {
+        S.queued = '';
+        paintQueue();
+      } else if (S.streaming) stopStream();
+      else if (document.activeElement && document.activeElement !== ui.input) ui.input.focus();
       return;
     }
     if (ui.menu.hidden) return;
@@ -784,6 +1020,9 @@
     if (S.stick) ui.thread.scrollTop = ui.thread.scrollHeight;
   });
 
+  // 146: coming back to the tab is a moment he is looking at the model list
+  window.addEventListener('focus', refreshModelsSoon);
+
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => {
       if (S.stick) ui.thread.scrollTop = ui.thread.scrollHeight;
@@ -791,10 +1030,32 @@
   }
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden && S.checked && !S.online) fetchModels();
+    if (!document.hidden) refreshModelsSoon();
+  });
+
+  window.addEventListener('storage', (event) => {
+    if (event.key !== KEY || !event.newValue) return;
+    let incoming = null;
+    try {
+      incoming = JSON.parse(event.newValue);
+    } catch (err) {
+      return;
+    }
+    if (!incoming || typeof incoming !== 'object') return;
+    if ((incoming.rev || 0) <= (store.rev || 0)) return;
+    mergeExternal(incoming);
   });
 
   /* ---------------- boot ---------------- */
+
+  // the hint is a command he can paste, in the shell his machine actually has
+  function allowCommand(origin) {
+    const ua = navigator.userAgent || '';
+    const plat = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+    if (/windows|win32|win64/i.test(ua) || /^win/i.test(plat)) return 'setx OLLAMA_ORIGINS "' + origin + '"';
+    if (/macintosh|mac os|iphone|ipad/i.test(ua) || /^mac/i.test(plat)) return 'launchctl setenv OLLAMA_ORIGINS "' + origin + '"';
+    return 'export OLLAMA_ORIGINS="' + origin + '"';
+  }
 
   function boot() {
     if (/Mac/i.test(navigator.platform)) {
@@ -806,8 +1067,9 @@
     renderThread();
     paintPicker();
     paintConnection();
-    ui.ohint.textContent = 'ALLOW THIS SITE: OLLAMA_ORIGINS=' + location.origin;
-    ui.ohint.hidden = /^https?:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(location.origin);
+    // 10.20: a copy opened from disk has no origin worth printing
+    ui.ohint.hidden = !/^https?:/i.test(location.origin);
+    ui.ohcode.textContent = allowCommand(location.origin);
     grow();
     ui.input.focus();
     fetchModels();

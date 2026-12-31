@@ -5,8 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
 <title>Chat</title>
-<link rel="stylesheet" href="fonts/fonts.css">
-<link rel="stylesheet" href="app.css?v=4">
+<link rel="preload" href="fonts/InterTight.woff2?v=5" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/JetBrainsMono.woff2?v=5" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="fonts/fonts.css?v=5">
+<link rel="stylesheet" href="app.css?v=5">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23040406'/%3E%3Cellipse cx='16' cy='21' rx='11' ry='5' fill='%23ffffff' opacity='.9'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -28,14 +30,19 @@
       <div class="menu" id="menu" role="listbox" hidden></div>
     </div>
 
-    <div class="thread" id="thread" role="log" aria-live="polite"></div>
+    <div class="thread" id="thread" role="log" aria-live="polite" tabindex="0"></div>
 
     <div class="offline" id="offline" hidden>
-      <div class="ohead mono">OLLAMA ISN'T ANSWERING</div>
-      <div class="obody">Start Ollama on this computer, then try again.</div>
-      <div class="ohint mono" id="ohint">IF IT IS ALREADY RUNNING, ALLOW THIS SITE: OLLAMA_ORIGINS</div>
+      <div class="ohead mono" id="ohead">OLLAMA ISN'T ANSWERING</div>
+      <div class="obody" id="obody">Start Ollama on this computer, then try again.</div>
+      <div class="ohint mono" id="ohint">
+        <span class="ohlabel">IF IT IS ALREADY RUNNING, ALLOW THIS SITE</span>
+        <span class="ohrow"><code id="ohcode">setx OLLAMA_ORIGINS ""</code><button class="ohcopy" id="ohcopy" type="button">COPY</button></span>
+      </div>
       <button class="oretry mono" id="oretry">TRY AGAIN</button>
     </div>
+
+    <div class="queued mono" id="queued" hidden><span class="qlabel">QUEUED</span><span class="qtext" id="queuedtext"></span></div>
 
     <div class="composer">
       <div class="glow" aria-hidden="true"><div class="pool"></div><div class="grain"></div></div>
@@ -49,6 +56,6 @@
     </div>
   </main>
 </div>
-<script src="app.js?v=4"></script>
+<script src="app.js?v=5"></script>
 </body>
 </html>
