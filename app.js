@@ -16,6 +16,8 @@
     offline: $('offline'), oretry: $('oretry'), ohint: $('ohint'), bar: $('bar'),
     ohead: $('ohead'), obody: $('obody'), ohcode: $('ohcode'), ohcopy: $('ohcopy'),
     queued: $('queued'), queuedtext: $('queuedtext'),
+    drawer: $('drawer'), palette: $('palette'), palinput: $('palinput'),
+    palrows: $('palrows'), palfoot: $('palfoot'), keysSheet: $('keyssheet'), keysgrid: $('keysgrid'),
     newchatkey: $('newchatkey')
   };
 
@@ -37,16 +39,36 @@
 
   /* ---------------- storage ---------------- */
 
+  const SCHEMA = 2;
+
   function blankChat(model) {
     return {
       id: Math.random().toString(36).slice(2) + Date.now().toString(36),
       created: Date.now(),
       model: model || null,
+      system: '',
+      params: {},
       messages: []
     };
   }
 
-  const store = { version: 1, settings: { model: null }, current: blankChat(), history: [] };
+  const store = { version: SCHEMA, rev: 0, settings: { model: null }, current: blankChat(), history: [] };
+
+  // every step additive and idempotent; none of them throws (section 92)
+  function migrate(data) {
+    if (!data || typeof data !== 'object') return data;
+    if (!data.settings || typeof data.settings !== 'object') data.settings = { model: null };
+    if (!Array.isArray(data.history)) data.history = [];
+    const fix = (chat) => {
+      if (!chat || typeof chat !== 'object') return;
+      if (typeof chat.system !== 'string') chat.system = '';
+      if (!chat.params || typeof chat.params !== 'object') chat.params = {};
+    };
+    fix(data.current);
+    data.history.forEach(fix);
+    if (!data.version || data.version < SCHEMA) data.version = SCHEMA;
+    return data;
+  }
 
   function loadStore() {
     let data = null;
@@ -57,6 +79,8 @@
       data = null;
     }
     if (!data || typeof data !== 'object') return;
+    const wasVersion = data.version || 1;
+    data = migrate(data);
     if (data.settings && typeof data.settings === 'object') {
       store.settings.model = data.settings.model || null;
     }
@@ -65,6 +89,8 @@
         id: data.current.id || blankChat().id,
         created: data.current.created || Date.now(),
         model: data.current.model || null,
+        system: data.current.system || '',
+        params: data.current.params || {},
         messages: data.current.messages.filter(
           (m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string'
         )
@@ -77,9 +103,22 @@
     }
     if (!store.current.model) store.current.model = store.settings.model;
     store.rev = typeof data.rev === 'number' ? data.rev : 0;
+    if (wasVersion !== SCHEMA) saveStore(true); // the shape on disk is the shape it loads
   }
 
-  function saveStore() {
+  // throttled, and flushed at the two moments a write cannot be deferred
+  let saveTimer = 0;
+  function saveStore(now) {
+    if (!now) {
+      if (!saveTimer) {
+        saveTimer = setTimeout(() => {
+          saveTimer = 0;
+          saveStore(true);
+        }, 1000);
+      }
+      return true;
+    }
+    saveTimer = 0;
     try {
       store.rev = (store.rev || 0) + 1;
       localStorage.setItem(KEY, JSON.stringify(store));
@@ -89,6 +128,11 @@
       return false;
     }
   }
+
+  document.addEventListener('pagehide', () => saveStore(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) saveStore(true);
+  });
 
   // 10.19: a save that fails says so, once, at the foot of the thread
   let warned = false;
@@ -559,7 +603,7 @@
     if (!name) return;
     store.settings.model = name;
     store.current.model = name;
-    saveStore();
+    saveStore(true);
     paintPicker();
     closeMenu();
     ui.input.focus();
@@ -595,13 +639,24 @@
   }
 
   async function streamChat(sentModel, onDelta, signal) {
+    const p = store.current.params || {};
+    const options = {};
+    if (typeof p.temp === 'number') options.temperature = p.temp;
+    if (typeof p.ctx === 'number') options.num_ctx = p.ctx;
+    if (typeof p.seed === 'number') options.seed = p.seed;
+    if (typeof p.max === 'number') options.num_predict = p.max;
+
+    const history = messages()
+      .filter((m) => !m.error && !m.retried && m.content)
+      .map((m) => ({ role: m.role, content: m.content }));
+    const system = store.current.system;
     const payload = {
       model: sentModel,
-      messages: messages()
-        .filter((m) => !m.error && !m.retried && m.content)
-        .map((m) => ({ role: m.role, content: m.content })),
+      messages: system ? [{ role: 'system', content: system }, ...history] : history,
       stream: true
     };
+    if (Object.keys(options).length) payload.options = options;
+    if (typeof S.keepAlive !== 'undefined' && S.keepAlive !== null) payload.keep_alive = S.keepAlive;
     const res = await post('/api/chat', payload, signal);
     if (!res.ok) {
       let detail = '';
@@ -637,7 +692,13 @@
         if (event.error) throw new Error(String(event.error));
         const chunk = event.message && event.message.content;
         if (chunk) onDelta(chunk);
-        if (event.done) return;
+        if (event.done) {
+          // the numbers the last frame carries, kept rather than thrown away
+          if (event.prompt_eval_count) S.lastPrompt = event.prompt_eval_count;
+          if (event.prompt_eval_cached_count) S.lastCached = event.prompt_eval_cached_count;
+          if (event.eval_count && event.eval_duration) S.lastSpeed = (event.eval_count / event.eval_duration) * 1e9;
+          return;
+        }
       }
     }
   }
@@ -718,7 +779,7 @@
         if (text || failure) target.messages.push(record);
         if (target === store.current) turn.dataset.idx = String(target.messages.length - 1);
       }
-      saveStore();
+      saveStore(true);
 
       S.streaming = false;
       S.stopped = false;
@@ -758,7 +819,7 @@
       return;
     }
     messages().push({ role: 'user', content: text });
-    saveStore();
+    saveStore(true);
     ui.thread.appendChild(userNode(text, messages().length - 1));
     ui.input.value = '';
     grow();
@@ -805,7 +866,7 @@
     }
     const lastUser = list.map((m) => m.role).lastIndexOf('user');
     if (lastUser === -1) return;
-    saveStore();
+    saveStore(true);
     renderThread();
     runChat();
   }
@@ -822,7 +883,7 @@
       store.history = store.history.slice(0, MAX_HISTORY);
     }
     store.current = blankChat(model());
-    saveStore();
+    saveStore(true);
     ui.thread.innerHTML = '';
     ui.input.value = '';
     grow();
@@ -862,6 +923,216 @@
   function grow() {
     ui.input.style.height = 'auto';
     ui.input.style.height = Math.min(ui.input.scrollHeight, 132) + 'px';
+  }
+
+
+  /* ---------------- one registry, every surface ---------------- */
+
+  function transcript() {
+    return messages()
+      .map((m) => (m.role === 'user' ? '## ' : '') + m.content)
+      .join('\n\n');
+  }
+
+  function clearThread() {
+    if (S.streaming) return;
+    store.current.messages = [];
+    saveStore(true);
+    renderThread();
+    ui.input.focus();
+  }
+
+  function exportChat() {
+    const first = messages().find((m) => m.role === 'user');
+    const title = (first ? first.content : 'localchat').slice(0, 60).replace(/[\\/:*?"<>|]+/g, ' ').trim();
+    const body = '# ' + title + '\n\n' + transcript() + '\n';
+    const blob = new Blob([body], { type: 'text/markdown' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    const d = new Date();
+    const stamp = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+    a.href = url;
+    a.download = 'localchat-' + stamp + '.md';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+  }
+
+  function toggleFocus() {
+    document.body.classList.toggle('focus');
+  }
+
+  const COMMANDS = [
+    { id: 'new', title: 'New chat', keys: 'ctrl k', run: () => newChat() },
+    { id: 'drawer', title: 'Open history', keys: 'ctrl h', run: () => toggleDrawer() },
+    { id: 'palette', title: 'Command palette', keys: 'ctrl /', run: () => openPalette() },
+    { id: 'keys', title: 'Keyboard shortcuts', keys: '?', run: () => openKeys() },
+    { id: 'model', title: 'Switch model', keys: 'ctrl m', run: () => { refreshModelsSoon(); openMenu(); } },
+    { id: 'focus', title: 'Focus mode', keys: 'ctrl shift f', run: () => toggleFocus() },
+    { id: 'export', title: 'Export this chat', keys: 'ctrl e', run: () => exportChat() },
+    { id: 'copyall', title: 'Copy the whole thread', keys: 'ctrl shift c', run: () => copyText(transcript()) },
+    { id: 'print', title: 'Print', keys: 'ctrl p', run: () => window.print() },
+    { id: 'clear', title: 'Clear the thread', keys: '', run: () => clearThread() }
+  ];
+
+  const chordOf = (event) => [
+    event.ctrlKey || event.metaKey ? 'ctrl' : '',
+    event.ctrlKey || event.metaKey ? (event.shiftKey ? 'shift' : '') : '',
+    event.key.toLowerCase()
+  ].filter(Boolean).join(' ');
+
+  function fuzzy(command, query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return 0;
+    const t = command.title.toLowerCase();
+    let at = 0;
+    let first = -1;
+    for (const ch of q) {
+      at = t.indexOf(ch, at);
+      if (at === -1) return -1;
+      if (first === -1) first = at;
+      at += 1;
+    }
+    // earlier first match wins; a run of matches beats a scatter
+    return first * 100 + (at - first - q.length);
+  }
+
+  /* ---------------- the history drawer (3.1) ---------------- */
+
+  const DAY = 864e5;
+  function dayLabel(ts) {
+    const d = new Date(ts);
+    const now = new Date();
+    const mid = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const n = Math.round((mid(now) - mid(d)) / DAY);
+    if (n === 0) return 'TODAY';
+    if (n === 1) return 'YESTERDAY';
+    return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }).toUpperCase();
+  }
+
+  function paintDrawer() {
+    const rows = [];
+    const all = store.history.slice();
+    const cur = {
+      id: store.current.id,
+      created: store.current.created,
+      model: store.current.model,
+      messages: store.current.messages
+    };
+    if (cur.messages.length) all.unshift(cur);
+    if (!all.length) {
+      ui.drawer.innerHTML = '<div class="dh">NO SAVED CHATS YET</div>';
+      return;
+    }
+    let lastDay = null;
+    all.forEach((chat) => {
+      const day = dayLabel(chat.created);
+      if (day !== lastDay) {
+        rows.push('<div class="dh">' + day + '</div>');
+        lastDay = day;
+      }
+      const first = chat.messages[0];
+      const title = ((first && first.content) || 'empty chat').replace(/\s+/g, ' ').slice(0, 46);
+      rows.push(
+        '<div class="dr' + (chat.id === store.current.id ? ' on' : '') + '" data-id="' + chat.id +
+        '"><span>' + esc(title) + '</span><span class="m">' + esc((chat.model || '').toUpperCase()) + '</span></div>'
+      );
+    });
+    ui.drawer.innerHTML = rows.join('');
+  }
+
+  function openChat(id) {
+    if (id === store.current.id) return;
+    if (store.current.messages.length) {
+      store.history.unshift({
+        id: store.current.id,
+        created: store.current.created,
+        model: store.current.model,
+        system: store.current.system,
+        params: store.current.params,
+        messages: store.current.messages.slice()
+      });
+    }
+    const i = store.history.findIndex((c) => c.id === id);
+    if (i === -1) return;
+    store.current = store.history.splice(i, 1)[0];
+    store.history = store.history.slice(0, MAX_HISTORY);
+    saveStore(true);
+    renderThread();
+    paintDrawer();
+    paintPicker();
+  }
+
+  function toggleDrawer() {
+    const opening = ui.drawer.hidden;
+    ui.drawer.hidden = !opening;
+    if (opening) {
+      paintDrawer();
+      ui.drawer.scrollTop = 0;
+    }
+  }
+
+  /* ---------------- the palette (2.1) ---------------- */
+
+  let palRows = [];
+  let palAt = 0;
+
+  function paintPalette() {
+    const query = ui.palinput.value;
+    const scored = COMMANDS.map((c) => ({ c, score: fuzzy(c, query) })).filter((r) => r.score >= 0);
+    scored.sort((a, b) => a.score - b.score);
+    palRows = scored.map((r) => r.c);
+    if (palAt >= palRows.length) palAt = 0;
+    ui.palrows.innerHTML = palRows
+      .map((c, i) =>
+        '<button class="palrow mono' + (i === palAt ? ' cursor' : '') + '" data-id="' + c.id + '">' +
+        '<span class="t">' + esc(c.title) + '</span><span class="k">' + esc(c.keys.toUpperCase()) + '</span></button>'
+      )
+      .join('');
+    const n = palRows.length;
+    ui.palfoot.textContent = (n === 1 ? '1 MATCH' : n + ' MATCHES') + ' · ↑↓ MOVE · ENTER RUN';
+  }
+
+  function openPalette() {
+    ui.palette.hidden = false;
+    document.body.classList.add('pal-open');
+    ui.palinput.value = '';
+    palAt = 0;
+    paintPalette();
+    ui.palinput.focus();
+  }
+
+  function closePalette() {
+    ui.palette.hidden = true;
+    document.body.classList.remove('pal-open');
+    ui.input.focus();
+  }
+
+  function runPaletteRow() {
+    const cmd = palRows[palAt];
+    if (!cmd) return;
+    closePalette();
+    cmd.run();
+  }
+
+  /* ---------------- the keys sheet (2.3) ---------------- */
+
+  function openKeys() {
+    const rows = COMMANDS.filter((c) => c.keys)
+      .slice()
+      .sort((a, b) => a.keys.localeCompare(b.keys))
+      .map((c) =>
+        '<div class="keyrow"><span class="kk mono">' + esc(c.keys.toUpperCase()) +
+        '</span><span class="kd">' + esc(c.title) + '</span></div>'
+      )
+      .join('');
+    ui.keysgrid.innerHTML = rows;
+    ui.keysSheet.hidden = false;
+  }
+
+  function closeKeys() {
+    ui.keysSheet.hidden = true;
   }
 
   /* ---------------- wiring ---------------- */
@@ -927,6 +1198,29 @@
 
   ui.ohcopy.addEventListener('click', () => copyText(ui.ohcode.textContent, ui.ohcopy));
 
+  ui.drawer.addEventListener('click', (event) => {
+    const row = event.target.closest('.dr');
+    if (!row) return;
+    openChat(row.dataset.id);
+    if (!ui.drawer.hidden) toggleDrawer();
+  });
+
+  ui.palinput.addEventListener('input', () => {
+    palAt = 0;
+    paintPalette();
+  });
+
+  ui.palrows.addEventListener('click', (event) => {
+    const row = event.target.closest('.palrow');
+    if (!row) return;
+    const at = palRows.findIndex((c) => c.id === row.dataset.id);
+    if (at === -1) return;
+    palAt = at;
+    runPaletteRow();
+  });
+
+  ui.keysSheet.addEventListener('click', closeKeys);
+
   ui.oretry.addEventListener('click', () => {
     ui.count.textContent = 'CHECKING…';
     fetchModels();
@@ -986,9 +1280,49 @@
   });
 
   document.addEventListener('keydown', (event) => {
+    // the palette owns every key while it is open
+    if (!ui.palette.hidden) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        closePalette();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (palRows.length) {
+          palAt = event.key === 'ArrowDown' ? (palAt + 1) % palRows.length : (palAt - 1 + palRows.length) % palRows.length;
+          paintPalette();
+        }
+      } else if (event.key === 'Enter') {
+        event.preventDefault();
+        runPaletteRow();
+      }
+      return;
+    }
+    if (!ui.keysSheet.hidden && event.key !== 'Shift') {
+      closeKeys();
+      return;
+    }
+    if (!ui.drawer.hidden && event.key === 'Escape') {
+      event.preventDefault();
+      toggleDrawer();
+      return;
+    }
+
+    // one loop decides every chord
+    const hit = COMMANDS.find((c) => c.keys && c.keys === chordOf(event));
+    if (hit) {
+      event.preventDefault();
+      hit.run();
+      return;
+    }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
       event.preventDefault();
       newChat();
+      return;
+    }
+    const typing = event.target === ui.input || event.target === ui.palinput;
+    if (event.key === 'F1' || (!typing && event.key === '?')) {
+      event.preventDefault();
+      openKeys();
       return;
     }
     if (event.key === 'Escape') {
