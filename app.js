@@ -20,6 +20,7 @@
     palrows: $('palrows'), palfoot: $('palfoot'), keysSheet: $('keyssheet'), keysgrid: $('keysgrid'),
     slash: $('slash'), sheet: $('sheet'), sheetrows: $('sheetrows'), sheetmark: $('sheetmark'),
     sheetreset: $('sheetreset'), sheetclose: $('sheetclose'),
+    countretry: $('countretry'), attach: $('attach'), attachname: $('attachname'), attachx: $('attachx'),
     newchatkey: $('newchatkey')
   };
 
@@ -35,6 +36,8 @@
     mode: 'json',          // 'json' -> 'text' fallback if the browser blocks the preflight
     checked: false,
     bootAt: Date.now(),
+    image: null,           // one pasted or dropped image, base64, for the next message (1.5)
+    imageName: '',
     queued: '',            // one message waiting for the reply to close (1.10)
     pending: ''            // typed before the first check answered (147)
   };
@@ -226,6 +229,38 @@
     return row.replace(/^\s*\|/, '').replace(/\|\s*$/, '').split('|').map((c) => c.trim());
   }
 
+  // 6.9: depth is kept, not thrown away
+  function buildList(lines, start) {
+    const first = lines[start].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+    const baseIndent = first[1].length;
+    const ordered = /\d/.test(first[2]);
+    let i = start;
+    let out = ordered ? '<ol>' : '<ul>';
+    while (i < lines.length) {
+      const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
+      if (!m) {
+        if (lines[i].trim() && /^\s{2,}\S/.test(lines[i]) && /<\/li>$/.test(out)) {
+          out = out.replace(/<\/li>$/, ' ' + inlineFmt(lines[i].trim()) + '</li>');
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      const indent = m[1].length;
+      if (indent < baseIndent) break;
+      if (indent > baseIndent + 1) {
+        const sub = buildList(lines, i);
+        out = out.replace(/<\/li>$/, sub.out + '</li>');
+        i = sub.next;
+        continue;
+      }
+      out += '<li>' + inlineFmt(m[3]) + '</li>';
+      i += 1;
+    }
+    out += ordered ? '</ol>' : '</ul>';
+    return { out, next: i };
+  }
+
   function renderMarkdown(src) {
     const lines = String(src).replace(/\r\n?/g, '\n').split('\n');
     let html = '';
@@ -311,23 +346,9 @@
       const item = line.match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
       if (item) {
         flush();
-        const ordered = /\d/.test(item[2]);
-        const baseIndent = item[1].length;
-        html += ordered ? '<ol>' : '<ul>';
-        while (i < lines.length) {
-          const m = lines[i].match(/^(\s*)([-*+]|\d+[.)])\s+(.*)$/);
-          if (m) {
-            const sub = m[1].length > baseIndent + 1 ? ' class="sub"' : '';
-            html += '<li' + sub + '>' + inlineFmt(m[3]) + '</li>';
-            i += 1;
-          } else if (lines[i].trim() && /^\s{2,}\S/.test(lines[i]) && /<\/li>$/.test(html)) {
-            html = html.replace(/<\/li>$/, ' ' + inlineFmt(lines[i].trim()) + '</li>');
-            i += 1;
-          } else {
-            break;
-          }
-        }
-        html += ordered ? '</ol>' : '</ul>';
+        const built = buildList(lines, i);
+        html += built.out;
+        i = built.next;
         continue;
       }
 
@@ -536,19 +557,30 @@
     const current = model();
     ui.chipname.textContent = current ? current.toUpperCase() : 'NO MODEL';
     ui.input.placeholder = current ? 'Message ' + current + '…' : 'Pick a model to start…';
+    ui.countretry.hidden = !(S.checked && !S.online);
     if (!S.checked) {
       ui.count.textContent = 'CHECKING…';
       ui.count.classList.remove('clickable');
     } else if (!S.online) {
-      ui.count.textContent = 'OFFLINE · RETRY';
-      ui.count.classList.add('clickable');
+      ui.count.textContent = 'OFFLINE';
+      ui.count.classList.remove('clickable');
     } else {
       const n = S.models.length;
       const loaded = S.loaded.length;
       const installed = n === 1 ? '1 MODEL' : n + ' MODELS';
       ui.count.textContent = loaded ? installed + ' · ' + loaded + ' LOADED' : installed;
       ui.count.classList.remove('clickable');
+      // 4.4: while the bar has focus, the status also says what this chat costs
+      if (document.activeElement === ui.input) ui.count.textContent = meterText();
     }
+  }
+
+  // 4.4: what this conversation costs, shown while the bar has focus and not otherwise
+  function meterText() {
+    const used = Math.round(messages().reduce((n, m) => n + (m.content ? m.content.length : 0), 0) / 4);
+    const ctx = (store.current.params && store.current.params.ctx) || 8192;
+    const short = (n) => (n >= 1000 ? (n / 1000).toFixed(1).replace(/\.0$/, '') + 'K' : String(n));
+    return short(used) + ' / ' + Math.round(ctx / 1024) + 'K TOKENS';
   }
 
   // 147: for the first ten seconds the app is waiting, not reporting
@@ -650,7 +682,7 @@
 
     const history = messages()
       .filter((m) => !m.error && !m.retried && m.content)
-      .map((m) => ({ role: m.role, content: m.content }));
+      .map((m) => ({ role: m.role, content: m.content, images: m.images }));
     const system = store.current.system;
     const payload = {
       model: sentModel,
@@ -709,7 +741,8 @@
   const chatById = (id) =>
     store.current.id === id ? store.current : store.history.find((c) => c.id === id) || null;
 
-  async function runChat() {
+  async function runChat(opts) {
+    const append = !!(opts && opts.append);
     if (S.streaming) return;
     if (!model()) {
       openMenu();
@@ -776,11 +809,22 @@
 
       const target = chatById(chatId);
       if (target) {
-        const record = { role: 'assistant', content: text || failure || '', model: sentModel };
-        if (!text && failure) record.error = true;
-        if (S.stopped && text) record.stopped = true;
-        if (text || failure) target.messages.push(record);
-        if (target === store.current) turn.dataset.idx = String(target.messages.length - 1);
+        const tail = target.messages[target.messages.length - 1];
+        if (append && tail && tail.role === 'assistant' && !failure && text) {
+          tail.content += text;
+          delete tail.continued;
+          if (target === store.current) {
+            turn.dataset.idx = String(target.messages.length - 1);
+            turn.remove(); // the grown message is rendered by the rebuild below
+            renderThread();
+          }
+        } else {
+          const record = { role: 'assistant', content: text || failure || '', model: sentModel };
+          if (!text && failure) record.error = true;
+          if (S.stopped && text) record.stopped = true;
+          if (text || failure) target.messages.push(record);
+          if (target === store.current) turn.dataset.idx = String(target.messages.length - 1);
+        }
       }
       saveStore(true);
 
@@ -822,13 +866,39 @@
       if (!S.checked) paintPicker();
       return;
     }
-    messages().push({ role: 'user', content: text });
+    const pending = { role: 'user', content: text };
+    if (S.image) {
+      pending.images = [S.image];
+      S.image = null;
+      S.imageName = '';
+      paintAttach();
+    }
+    messages().push(pending);
     saveStore(true);
     ui.thread.appendChild(userNode(text, messages().length - 1));
     ui.input.value = '';
     grow();
     stick();
     runChat();
+  }
+
+  function paintAttach() {
+    ui.attach.hidden = !S.image;
+    if (S.image) ui.attachname.textContent = 'IMAGE · ' + (S.imageName || 'pasted').toUpperCase();
+  }
+
+  function takeFile(file) {
+    if (!file) return;
+    if (!/^image\//.test(file.type)) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const data = String(reader.result || '');
+      S.image = data.slice(data.indexOf(',') + 1);
+      S.imageName = file.name || 'pasted image';
+      paintAttach();
+      ui.input.focus();
+    };
+    reader.readAsDataURL(file);
   }
 
   function queueMessage(text) {
@@ -856,6 +926,17 @@
 
   function stopStream() {
     if (S.abort) S.abort.abort();
+  }
+
+  // 6.2: ask the model to keep going from where it stopped
+  async function continueLast() {
+    if (S.streaming) return;
+    const list = messages();
+    if (!list.length || list[list.length - 1].role !== 'assistant') return;
+    if (!model()) return openMenu();
+    const last = list[list.length - 1];
+    last.continued = true;
+    runChat({ append: true });
   }
 
   function retryLast() {
@@ -889,7 +970,6 @@
     store.current = blankChat(model());
     saveStore(true);
     ui.thread.innerHTML = '';
-    ui.input.value = '';
     grow();
     ui.input.focus();
   }
@@ -979,6 +1059,7 @@
     { id: 'export', title: 'Export this chat', keys: 'ctrl e', run: () => exportChat() },
     { id: 'copyall', title: 'Copy the whole thread', keys: 'ctrl shift c', run: () => copyText(transcript()) },
     { id: 'print', title: 'Print', keys: 'ctrl p', run: () => window.print() },
+    { id: 'continue', title: 'Continue the last reply', keys: 'ctrl enter', run: () => continueLast() },
     { id: 'clear', title: 'Clear the thread', keys: '', run: () => clearThread() }
   ];
 
@@ -1524,6 +1605,48 @@
 
   ui.sheetclose.addEventListener('click', closeSheet);
 
+  // 4.27: the retry beside the status is a real button
+  ui.countretry.addEventListener('click', () => {
+    ui.count.textContent = 'CHECKING…';
+    fetchModels();
+  });
+
+  // 4.4: the meter appears while the bar has focus
+  ui.input.addEventListener('focus', paintPicker);
+  ui.input.addEventListener('blur', paintPicker);
+
+  // 1.5: a paste or a drop is an attachment
+  ui.input.addEventListener('paste', (event) => {
+    const items = (event.clipboardData && event.clipboardData.files) || [];
+    if (!items.length) return;
+    event.preventDefault();
+    takeFile(items[0]);
+  });
+
+  ['dragenter', 'dragover'].forEach((name) =>
+    ui.bar.addEventListener(name, (event) => {
+      event.preventDefault();
+      ui.bar.classList.add('dropping');
+    })
+  );
+  ['dragleave', 'drop'].forEach((name) =>
+    ui.bar.addEventListener(name, (event) => {
+      event.preventDefault();
+      ui.bar.classList.remove('dropping');
+    })
+  );
+  ui.bar.addEventListener('drop', (event) => {
+    const file = event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0];
+    if (file) takeFile(file);
+  });
+
+  ui.attachx.addEventListener('click', () => {
+    S.image = null;
+    S.imageName = '';
+    paintAttach();
+    ui.input.focus();
+  });
+
   ui.keysSheet.addEventListener('click', closeKeys);
 
   ui.oretry.addEventListener('click', () => {
@@ -1640,6 +1763,12 @@
         closeSheet();
         return;
       }
+      if (S.image) {
+        S.image = null;
+        S.imageName = '';
+        paintAttach();
+        return;
+      }
       if (!ui.menu.hidden) closeMenu();
       else if (S.queued) {
         S.queued = '';
@@ -1717,6 +1846,7 @@
     paintConnection();
     // 10.20: a copy opened from disk has no origin worth printing
     ui.ohint.hidden = !/^https?:/i.test(location.origin);
+    paintAttach();
     ui.ohcode.textContent = allowCommand(location.origin);
     grow();
     ui.input.focus();
