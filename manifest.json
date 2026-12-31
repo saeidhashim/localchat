@@ -1,0 +1,17 @@
+{
+  "name": "localchat",
+  "short_name": "localchat",
+  "description": "A single-screen chat client for a local Ollama.",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#040406",
+  "theme_color": "#05050A",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23040406'/%3E%3Cellipse cx='16' cy='21' rx='11' ry='5' fill='%23ffffff' opacity='.9'/%3E%3C/svg%3E",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
