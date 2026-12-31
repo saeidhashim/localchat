@@ -20,7 +20,7 @@
     palrows: $('palrows'), palfoot: $('palfoot'), keysSheet: $('keyssheet'), keysgrid: $('keysgrid'),
     slash: $('slash'), sheet: $('sheet'), sheetrows: $('sheetrows'), sheetmark: $('sheetmark'),
     sheetreset: $('sheetreset'), sheetclose: $('sheetclose'),
-    countretry: $('countretry'), attach: $('attach'), attachname: $('attachname'), attachx: $('attachx'),
+    countretry: $('countretry'), live: $('live'), attach: $('attach'), attachname: $('attachname'), attachx: $('attachx'),
     newchatkey: $('newchatkey')
   };
 
@@ -455,6 +455,13 @@
         );
       }
     });
+    if (S.restoreScroll != null) {
+      ui.thread.scrollTop = S.restoreScroll;
+      S.restoreScroll = null;
+      S.stick = nearBottom();
+      ui.thread.classList.toggle('faded', ui.thread.scrollTop > 6);
+      return;
+    }
     stick();
   }
 
@@ -609,11 +616,13 @@
       return;
     }
     const current = model();
-    S.models.forEach((name) => {
+    S.models.forEach((name, i) => {
       const opt = document.createElement('button');
       opt.className = 'opt mono' + (name === current ? ' on' : '');
+      opt.id = 'opt-' + i;
       opt.dataset.model = name;
       opt.setAttribute('role', 'option');
+      opt.setAttribute('aria-selected', name === current ? 'true' : 'false');
       opt.innerHTML = '<span class="dot"></span><span class="nm">' + esc(name.toUpperCase()) + '</span>';
       ui.menu.appendChild(opt);
     });
@@ -625,11 +634,20 @@
     ui.chip.setAttribute('aria-expanded', 'true');
     const current = ui.menu.querySelector('.opt.on') || ui.menu.querySelector('.opt');
     if (current) current.classList.add('cursor');
+    markCursor();
+  }
+
+  // 4.26: the row the cursor is on is the one the menu announces
+  function markCursor() {
+    const at = ui.menu.querySelector('.opt.cursor');
+    if (at) ui.menu.setAttribute('aria-activedescendant', at.id);
+    else ui.menu.removeAttribute('aria-activedescendant');
   }
 
   function closeMenu() {
     ui.menu.hidden = true;
     ui.chip.setAttribute('aria-expanded', 'false');
+    ui.menu.removeAttribute('aria-activedescendant');
     ui.menu.querySelectorAll('.cursor').forEach((n) => n.classList.remove('cursor'));
   }
 
@@ -760,6 +778,7 @@
     setSendIcon(true);
 
     const turn = assistantNode('', { streaming: true });
+    turn.setAttribute('aria-live', 'off');
     ui.thread.appendChild(turn);
     const body = turn.firstChild;
     let text = '';
@@ -799,6 +818,8 @@
         body.innerHTML = '<p class="err">' + esc(failure) + '</p>';
       }
       clearCaret(body);
+      turn.removeAttribute('aria-live');
+      announce(text || failure || '');
       if (S.stopped && text) {
         const mark = document.createElement('div');
         mark.className = 'mark mono';
@@ -837,6 +858,15 @@
       if (S.stick) ui.thread.scrollTop = ui.thread.scrollHeight;
       drainQueue();
     }
+  }
+
+  // 6.20: the finished reply is spoken once, by a region that does not repaint
+  function announce(text) {
+    if (!text || !ui.live) return;
+    ui.live.textContent = '';
+    setTimeout(() => {
+      ui.live.textContent = text.length > 600 ? text.slice(0, 600) + '…' : text;
+    }, 40);
   }
 
   function refreshActs() {
@@ -963,6 +993,9 @@
         id: store.current.id,
         created: store.current.created,
         model: store.current.model,
+        system: store.current.system,
+        params: store.current.params,
+        scroll: ui.thread.scrollTop,
         messages: store.current.messages.slice()
       });
       store.history = store.history.slice(0, MAX_HISTORY);
@@ -1138,6 +1171,7 @@
         model: store.current.model,
         system: store.current.system,
         params: store.current.params,
+        scroll: ui.thread.scrollTop,
         messages: store.current.messages.slice()
       });
     }
@@ -1145,6 +1179,7 @@
     if (i === -1) return;
     store.current = store.history.splice(i, 1)[0];
     store.history = store.history.slice(0, MAX_HISTORY);
+    S.restoreScroll = typeof store.current.scroll === 'number' ? store.current.scroll : null;
     saveStore(true);
     renderThread();
     paintDrawer();
@@ -1166,6 +1201,18 @@
   let palHits = [];
   let palAt = 0;
   let palMode = 'commands';
+
+  // 3.5: forty chats and five megabytes are both finite, so both are counted
+  function storeLine() {
+    let bytes = 0;
+    try {
+      bytes = JSON.stringify(store).length;
+    } catch (err) {
+      bytes = 0;
+    }
+    const chats = store.history.length + (store.current.messages.length ? 1 : 0);
+    return chats + ' OF ' + MAX_HISTORY + ' CHATS · ' + (bytes / 1048576).toFixed(1) + ' MB OF 5 MB';
+  }
 
   function chatTitle(chat) {
     const first = chat.messages.find((m) => m.role === 'user');
@@ -1221,7 +1268,7 @@
       )
       .join('');
     const n = palRows.length;
-    ui.palfoot.textContent = (n === 1 ? '1 MATCH' : n + ' MATCHES') + ' · ↑↓ MOVE · ENTER RUN';
+    ui.palfoot.textContent = (n === 1 ? '1 MATCH' : n + ' MATCHES') + ' · ↑↓ MOVE · ENTER RUN · ' + storeLine();
   }
 
   function openPalette() {
@@ -1457,9 +1504,16 @@
 
   /* ---------------- wiring ---------------- */
 
+  let scrollTimer = 0;
   ui.thread.addEventListener('scroll', () => {
     S.stick = nearBottom();
     ui.thread.classList.toggle('faded', ui.thread.scrollTop > 6);
+    clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(() => {
+      const chat = chatById(store.current.id);
+      if (chat) chat.scroll = ui.thread.scrollTop;
+      saveStore();
+    }, 400);
   });
 
   ui.thread.addEventListener('click', (event) => {
@@ -1786,6 +1840,7 @@
       const next = event.key === 'ArrowDown' ? (at + 1) % opts.length : (at - 1 + opts.length) % opts.length;
       opts.forEach((n) => n.classList.remove('cursor'));
       opts[next].classList.add('cursor');
+      markCursor();
       opts[next].scrollIntoView({ block: 'nearest' });
     } else if (event.key === 'Enter' && at >= 0) {
       event.preventDefault();
