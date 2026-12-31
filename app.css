@@ -141,8 +141,8 @@ header{position:relative;z-index:3;height:74px;flex:0 0 74px;display:flex;align-
 .a li:last-child{margin-bottom:0}
 .a ul>li{position:relative}
 .a ul>li::before{content:"–";position:absolute;left:-16px;color:#6E6E7E}
-.a ul>li.sub{padding-left:18px}
-.a ul>li.sub::before{left:2px}
+.a ul ul,.a ol ol,.a ul ol,.a ol ul{margin:6px 0 2px;padding-left:18px}
+.a ul ul>li::before{content:"·"}
 .a ol>li::marker{color:#7A7A88;font-size:13px}
 .a blockquote{border-left:1px solid rgba(255,255,255,.2);padding-left:15px;margin:14px 0;color:#C6C6D2}
 .a hr{border:0;border-top:1px solid rgba(255,255,255,.1);margin:22px 0}
@@ -434,3 +434,21 @@ body.focus header{display:none}
   margin-top:14px;font-size:8px;letter-spacing:.2em;color:#6E6E7E;
 }
 .turn.hit .body{box-shadow:inset 0 -1px 0 rgba(255,255,255,.85);transition:box-shadow .3s}
+
+/* ---- the status row, the retry button, the attachment chip ---- */
+.status{display:flex;align-items:center;gap:10px}
+.countretry{
+  font-family:'JetBrains Mono',monospace;font-size:8px;letter-spacing:.16em;
+  color:#8E8E9C;padding:2px 0;transition:color .12s;
+}
+.countretry:hover{color:#E6E6EC}
+.countretry[hidden]{display:none}
+.attach{
+  position:relative;z-index:4;width:100%;margin:0 auto 8px;padding:0 6px;
+  display:flex;align-items:center;gap:10px;font-size:8px;letter-spacing:.18em;color:#7E7E8C;
+}
+.attach[hidden]{display:none}
+.attach .aname{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.attach .ax{color:#6E6E7E;font-size:11px;line-height:1;padding:2px 4px}
+.attach .ax:hover{color:#E6E6EC}
+.bar.dropping{border-color:rgba(255,255,255,.45)}
