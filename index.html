@@ -8,7 +8,7 @@
 <link rel="preload" href="fonts/InterTight.woff2?v=5" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/JetBrainsMono.woff2?v=5" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="fonts/fonts.css?v=5">
-<link rel="stylesheet" href="app.css?v=5">
+<link rel="stylesheet" href="app.css?v=6">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23040406'/%3E%3Cellipse cx='16' cy='21' rx='11' ry='5' fill='%23ffffff' opacity='.9'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -56,6 +56,17 @@
     </div>
   </main>
 </div>
-<script src="app.js?v=5"></script>
+
+<div id="drawer" class="drawer" hidden></div>
+
+<div id="palette" class="palette" hidden>
+  <input id="palinput" class="palinput mono" type="text" placeholder="TYPE A COMMAND" autocomplete="off" spellcheck="false" aria-label="Command">
+  <div id="palrows" class="palrows"></div>
+  <div id="palfoot" class="palfoot mono"></div>
+</div>
+
+<div id="keyssheet" class="keyssheet" hidden><div id="keysgrid" class="keysgrid"></div></div>
+
+<script src="app.js?v=6"></script>
 </body>
 </html>
