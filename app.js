@@ -18,6 +18,8 @@
     queued: $('queued'), queuedtext: $('queuedtext'),
     drawer: $('drawer'), palette: $('palette'), palinput: $('palinput'),
     palrows: $('palrows'), palfoot: $('palfoot'), keysSheet: $('keyssheet'), keysgrid: $('keysgrid'),
+    slash: $('slash'), sheet: $('sheet'), sheetrows: $('sheetrows'), sheetmark: $('sheetmark'),
+    sheetreset: $('sheetreset'), sheetclose: $('sheetclose'),
     newchatkey: $('newchatkey')
   };
 
@@ -655,6 +657,7 @@
       messages: system ? [{ role: 'system', content: system }, ...history] : history,
       stream: true
     };
+    if (Object.prototype.hasOwnProperty.call(p, 'think')) payload.think = p.think;
     if (Object.keys(options).length) payload.options = options;
     if (typeof S.keepAlive !== 'undefined' && S.keepAlive !== null) payload.keep_alive = S.keepAlive;
     const res = await post('/api/chat', payload, signal);
@@ -812,6 +815,7 @@
   function submit() {
     const text = ui.input.value.trim();
     if (!text) return;
+    if (text.startsWith('/') && runSlash()) return;
     // 1.10 / 147: never drop a sentence he has already written
     if (S.streaming || !S.checked || !S.online) {
       queueMessage(text);
@@ -969,6 +973,8 @@
     { id: 'palette', title: 'Command palette', keys: 'ctrl /', run: () => openPalette() },
     { id: 'keys', title: 'Keyboard shortcuts', keys: '?', run: () => openKeys() },
     { id: 'model', title: 'Switch model', keys: 'ctrl m', run: () => { refreshModelsSoon(); openMenu(); } },
+    { id: 'params', title: 'Parameters for this chat', keys: 'ctrl ,', run: () => openSheet() },
+    { id: 'find', title: 'Search every chat', keys: 'ctrl f', run: () => openSearch('') },
     { id: 'focus', title: 'Focus mode', keys: 'ctrl shift f', run: () => toggleFocus() },
     { id: 'export', title: 'Export this chat', keys: 'ctrl e', run: () => exportChat() },
     { id: 'copyall', title: 'Copy the whole thread', keys: 'ctrl shift c', run: () => copyText(transcript()) },
@@ -1076,10 +1082,53 @@
   /* ---------------- the palette (2.1) ---------------- */
 
   let palRows = [];
+  let palHits = [];
   let palAt = 0;
+  let palMode = 'commands';
+
+  function chatTitle(chat) {
+    const first = chat.messages.find((m) => m.role === 'user');
+    return ((first && first.content) || 'empty chat').replace(/\s+/g, ' ').slice(0, 46);
+  }
+
+  function searchAll(query) {
+    const q = String(query || '').trim().toLowerCase();
+    if (!q) return [];
+    const chats = [store.current, ...store.history];
+    const hits = [];
+    chats.forEach((chat) => {
+      chat.messages.forEach((m, i) => {
+        const at = m.content.toLowerCase().indexOf(q);
+        if (at === -1) return;
+        const from = Math.max(0, at - 34);
+        hits.push({
+          chatId: chat.id,
+          index: i,
+          role: m.role,
+          title: chatTitle(chat),
+          snippet: (from ? '…' : '') + m.content.slice(from, at + q.length + 60).replace(/\s+/g, ' ')
+        });
+      });
+    });
+    return hits.slice(0, 24);
+  }
 
   function paintPalette() {
     const query = ui.palinput.value;
+    if (palMode === 'search') {
+      palHits = searchAll(query);
+      if (palAt >= palHits.length) palAt = 0;
+      ui.palrows.innerHTML = palHits
+        .map((h, i) =>
+          '<button class="palrow mono' + (i === palAt ? ' cursor' : '') + '" data-i="' + i + '">' +
+          '<span class="t">' + esc(h.snippet) + '</span><span class="k">' + esc(h.role === 'user' ? 'YOU' : 'AI') +
+          '</span></button>'
+        )
+        .join('');
+      const n = palHits.length;
+      ui.palfoot.textContent = (n === 1 ? '1 MESSAGE' : n + ' MESSAGES') + ' · ↑↓ MOVE · ENTER OPEN';
+      return;
+    }
     const scored = COMMANDS.map((c) => ({ c, score: fuzzy(c, query) })).filter((r) => r.score >= 0);
     scored.sort((a, b) => a.score - b.score);
     palRows = scored.map((r) => r.c);
@@ -1095,9 +1144,22 @@
   }
 
   function openPalette() {
+    palMode = 'commands';
+    ui.palinput.placeholder = 'TYPE A COMMAND';
     ui.palette.hidden = false;
     document.body.classList.add('pal-open');
     ui.palinput.value = '';
+    palAt = 0;
+    paintPalette();
+    ui.palinput.focus();
+  }
+
+  function openSearch(query) {
+    palMode = 'search';
+    ui.palinput.placeholder = 'SEARCH EVERY CHAT';
+    ui.palette.hidden = false;
+    document.body.classList.add('pal-open');
+    ui.palinput.value = query || '';
     palAt = 0;
     paintPalette();
     ui.palinput.focus();
@@ -1110,10 +1172,26 @@
   }
 
   function runPaletteRow() {
+    if (palMode === 'search') {
+      const hit = palHits[palAt];
+      if (!hit) return;
+      closePalette();
+      openChat(hit.chatId);
+      setTimeout(() => flashTurn(hit.index), 60);
+      return;
+    }
     const cmd = palRows[palAt];
     if (!cmd) return;
     closePalette();
     cmd.run();
+  }
+
+  function flashTurn(index) {
+    const node = ui.thread.querySelector('.turn[data-idx="' + index + '"]');
+    if (!node) return;
+    node.scrollIntoView({ block: 'center' });
+    node.classList.add('hit');
+    setTimeout(() => node.classList.remove('hit'), 1300);
   }
 
   /* ---------------- the keys sheet (2.3) ---------------- */
@@ -1133,6 +1211,167 @@
 
   function closeKeys() {
     ui.keysSheet.hidden = true;
+  }
+
+
+  /* ---------------- slash commands (1.1) ---------------- */
+
+  const SLASH = [
+    { word: 'model', hint: 'switch model', arg: 'name', run: (a) => runModelArg(a) },
+    { word: 'params', hint: 'parameters for this chat', run: () => openSheet() },
+    { word: 'think', hint: 'off, low, medium, high', arg: 'level', run: (a) => setThink(a) },
+    { word: 'system', hint: 'set the system prompt, empty clears', arg: 'text', run: (a) => setSystem(a) },
+    { word: 'clear', hint: 'clear the thread', run: () => clearThread() },
+    { word: 'export', hint: 'write this chat as markdown', run: () => exportChat() },
+    { word: 'search', hint: 'search every chat', arg: 'query', run: (a) => openSearch(a) },
+    { word: 'stop', hint: 'stop the reply', run: () => stopStream() },
+    { word: 'tokens', hint: 'counts for the last exchange', run: () => showTokens() }
+  ];
+
+  let slashRows = [];
+  let slashAt = 0;
+
+  function slashQuery() {
+    const v = ui.input.value;
+    if (!v.startsWith('/')) return null;
+    return v.slice(1);
+  }
+
+  function paintSlash() {
+    const q = slashQuery();
+    if (q === null || /\s/.test(q)) {
+      ui.slash.hidden = true;
+      return;
+    }
+    slashRows = SLASH.filter((c) => !q || c.word.startsWith(q.toLowerCase()));
+    if (slashAt >= slashRows.length) slashAt = 0;
+    if (!slashRows.length) {
+      ui.slash.hidden = true;
+      return;
+    }
+    ui.slash.innerHTML = slashRows
+      .map((c, i) =>
+        '<button class="slashrow mono' + (i === slashAt ? ' cursor' : '') + '" data-word="' + c.word + '">' +
+        '<span class="sw">/' + c.word + '</span><span class="sh">' + esc(c.hint) + '</span></button>'
+      )
+      .join('');
+    ui.slash.hidden = false;
+  }
+
+  function runSlash() {
+    const raw = ui.input.value.trim();
+    if (!raw.startsWith('/')) return false;
+    const parts = raw.slice(1).split(/\s+/);
+    const word = parts[0].toLowerCase();
+    const arg = raw.slice(1 + parts[0].length).trim();
+    const cmd = SLASH.find((c) => c.word === word);
+    if (!cmd) return false;
+    ui.input.value = '';
+    grow();
+    ui.slash.hidden = true;
+    cmd.run(arg);
+    return true;
+  }
+
+  function runModelArg(arg) {
+    if (!arg) return openMenu();
+    const hit = S.models.find((m) => m === arg) || S.models.find((m) => m.startsWith(arg));
+    if (hit) chooseModel(hit);
+  }
+
+  function setThink(level) {
+    const v = (level || '').toLowerCase();
+    if (!['off', 'low', 'medium', 'high'].includes(v)) return;
+    store.current.params = store.current.params || {};
+    store.current.params.think = v === 'off' ? false : v;
+    saveStore(true);
+    paintSheetMark();
+    flashNote('REASONING ' + v.toUpperCase());
+  }
+
+  function setSystem(text) {
+    store.current.system = text || '';
+    saveStore(true);
+    paintSheetMark();
+    flashNote(text ? 'SYSTEM PROMPT SET' : 'SYSTEM PROMPT CLEARED');
+  }
+
+  function showTokens() {
+    const bits = [];
+    if (S.lastPrompt) bits.push('PROMPT ' + S.lastPrompt);
+    if (S.lastCached) bits.push('CACHED ' + S.lastCached);
+    if (S.lastSpeed) bits.push(Math.round(S.lastSpeed) + ' TOK/S');
+    flashNote(bits.length ? bits.join(' · ') : 'NO COUNTS YET');
+  }
+
+  // one hairline line in the thread, then gone
+  function flashNote(text) {
+    const row = document.createElement('div');
+    row.className = 'note mono';
+    row.textContent = text;
+    ui.thread.appendChild(row);
+    if (S.stick) ui.thread.scrollTop = ui.thread.scrollHeight;
+    setTimeout(() => row.remove(), 4000);
+  }
+
+  /* ---------------- parameters sheet (4.2) ---------------- */
+
+  const PARAMS = [
+    { key: 'temp', label: 'TEMPERATURE', min: 0, max: 2, step: 0.05, show: (v) => Number(v).toFixed(2) },
+    { key: 'top_p', label: 'TOP P', min: 0, max: 1, step: 0.05, show: (v) => Number(v).toFixed(2) },
+    { key: 'ctx', label: 'CONTEXT', min: 512, max: 32768, step: 512, show: (v) => Math.round(v / 1024) + 'k' },
+    { key: 'max', label: 'MAX TOKENS', min: 128, max: 8192, step: 128, show: (v) => String(Math.round(v)) },
+    { key: 'seed', label: 'SEED', text: true, show: (v) => (v === '' || v == null ? 'RAND' : String(v)) }
+  ];
+
+  function paramDefaults(key) {
+    return { temp: 0.8, top_p: 0.9, ctx: 8192, max: 2048, seed: '' }[key];
+  }
+
+  function paintSheet() {
+    const p = store.current.params || {};
+    ui.sheetrows.innerHTML = PARAMS.map((spec) => {
+      const raw = typeof p[spec.key] === 'undefined' ? paramDefaults(spec.key) : p[spec.key];
+      if (spec.text) {
+        return '<div class="prow"><span class="pl mono">' + spec.label +
+          '</span><input class="pseed mono" data-key="' + spec.key + '" type="text" inputmode="numeric" value="' +
+          esc(raw === '' ? '' : String(raw)) + '" placeholder="RAND"></div>';
+      }
+      return '<div class="prow"><span class="pl mono">' + spec.label +
+        '</span><input class="prange" data-key="' + spec.key + '" type="range" min="' + spec.min + '" max="' + spec.max +
+        '" step="' + spec.step + '" value="' + Number(raw) + '">' +
+        '<span class="pv mono" id="pv-' + spec.key + '">' + spec.show(raw) + '</span></div>';
+    }).join('');
+    paintSheetMark();
+  }
+
+  function paintSheetMark() {
+    const p = store.current.params || {};
+    const bits = [];
+    if (typeof p.temp === 'number') bits.push('T ' + Number(p.temp).toFixed(2).replace(/0$/, ''));
+    if (p.think === false) bits.push('NO THINK');
+    else if (typeof p.think === 'string') bits.push(String(p.think).toUpperCase());
+    if (store.current.system) bits.push('SYS');
+    ui.sheetmark.textContent = bits.join(' · ');
+  }
+
+  function openSheet() {
+    paintSheet();
+    ui.sheet.hidden = false;
+    ui.sheetrows.querySelector('input')?.focus();
+  }
+
+  function closeSheet() {
+    ui.sheet.hidden = true;
+    ui.input.focus();
+  }
+
+  function setParam(key, value) {
+    store.current.params = store.current.params || {};
+    if (value === '' || value === null || typeof value === 'undefined') delete store.current.params[key];
+    else store.current.params[key] = value;
+    saveStore(true);
+    paintSheetMark();
   }
 
   /* ---------------- wiring ---------------- */
@@ -1170,6 +1409,28 @@
 
   ui.input.addEventListener('input', grow);
   ui.input.addEventListener('keydown', (event) => {
+    if (!ui.slash.hidden) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        const n = slashRows.length;
+        if (n) {
+          slashAt = event.key === 'ArrowDown' ? (slashAt + 1) % n : (slashAt - 1 + n) % n;
+          paintSlash();
+        }
+        return;
+      }
+      if ((event.key === 'Tab' || event.key === 'Enter') && slashRows[slashAt]) {
+        const word = slashRows[slashAt].word;
+        const cmd = SLASH.find((c) => c.word === word);
+        if (event.key === 'Tab' || (cmd && cmd.arg)) {
+          event.preventDefault();
+          ui.input.value = '/' + word + ' ';
+          grow();
+          ui.slash.hidden = true;
+          return;
+        }
+      }
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
       event.preventDefault();
       submit();
@@ -1213,11 +1474,55 @@
   ui.palrows.addEventListener('click', (event) => {
     const row = event.target.closest('.palrow');
     if (!row) return;
+    if (palMode === 'search') {
+      palAt = Number(row.dataset.i);
+      runPaletteRow();
+      return;
+    }
     const at = palRows.findIndex((c) => c.id === row.dataset.id);
     if (at === -1) return;
     palAt = at;
     runPaletteRow();
   });
+
+  // the bar's slash menu
+  ui.input.addEventListener('input', paintSlash);
+
+  ui.slash.addEventListener('click', (event) => {
+    const row = event.target.closest('.slashrow');
+    if (!row) return;
+    ui.input.value = '/' + row.dataset.word + ' ';
+    grow();
+    ui.input.focus();
+    ui.slash.hidden = true;
+  });
+
+  // the parameters sheet
+  ui.sheetrows.addEventListener('input', (event) => {
+    const el = event.target;
+    const key = el.dataset.key;
+    if (!key) return;
+    const spec = PARAMS.find((x) => x.key === key);
+    if (spec.text) {
+      const v = el.value.replace(/[^0-9]/g, '');
+      el.value = v;
+      setParam(key, v === '' ? '' : Number(v));
+      return;
+    }
+    setParam(key, Number(el.value));
+    const out = document.getElementById('pv-' + key);
+    if (out && spec) out.textContent = spec.show(Number(el.value));
+  });
+
+  ui.sheetreset.addEventListener('click', () => {
+    store.current.params = {};
+    store.current.system = '';
+    saveStore(true);
+    paintSheet();
+    paintSheetMark();
+  });
+
+  ui.sheetclose.addEventListener('click', closeSheet);
 
   ui.keysSheet.addEventListener('click', closeKeys);
 
@@ -1287,8 +1592,9 @@
         closePalette();
       } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
-        if (palRows.length) {
-          palAt = event.key === 'ArrowDown' ? (palAt + 1) % palRows.length : (palAt - 1 + palRows.length) % palRows.length;
+        const count = palMode === 'search' ? palHits.length : palRows.length;
+        if (count) {
+          palAt = event.key === 'ArrowDown' ? (palAt + 1) % count : (palAt - 1 + count) % count;
           paintPalette();
         }
       } else if (event.key === 'Enter') {
@@ -1326,6 +1632,14 @@
       return;
     }
     if (event.key === 'Escape') {
+      if (!ui.slash.hidden) {
+        ui.slash.hidden = true;
+        return;
+      }
+      if (!ui.sheet.hidden) {
+        closeSheet();
+        return;
+      }
       if (!ui.menu.hidden) closeMenu();
       else if (S.queued) {
         S.queued = '';
