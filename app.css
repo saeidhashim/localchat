@@ -452,3 +452,9 @@ body.focus header{display:none}
 .attach .ax{color:#6E6E7E;font-size:11px;line-height:1;padding:2px 4px}
 .attach .ax:hover{color:#E6E6EC}
 .bar.dropping{border-color:rgba(255,255,255,.45)}
+
+/* ---- a live region that does not repaint ---- */
+.sr{
+  position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;
+  clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;
+}
