@@ -4,11 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark">
-<title>Chat</title>
+<meta name="description" content="A single-screen chat client for a local Ollama. No backend, no build step.">
+<meta name="theme-color" content="#05050A">
+<title>localchat</title>
 <link rel="preload" href="fonts/InterTight.woff2?v=5" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/JetBrainsMono.woff2?v=5" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="fonts/fonts.css?v=5">
-<link rel="stylesheet" href="app.css?v=6">
+<link rel="stylesheet" href="fonts/fonts.css?v=7">
+<link rel="stylesheet" href="app.css?v=7">
+<link rel="manifest" href="manifest.json">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23040406'/%3E%3Cellipse cx='16' cy='21' rx='11' ry='5' fill='%23ffffff' opacity='.9'/%3E%3C/svg%3E">
 </head>
 <body>
@@ -42,6 +45,8 @@
       <button class="oretry mono" id="oretry">TRY AGAIN</button>
     </div>
 
+    <div id="slash" class="slash" hidden></div>
+
     <div class="queued mono" id="queued" hidden><span class="qlabel">QUEUED</span><span class="qtext" id="queuedtext"></span></div>
 
     <div class="composer">
@@ -67,6 +72,12 @@
 
 <div id="keyssheet" class="keyssheet" hidden><div id="keysgrid" class="keysgrid"></div></div>
 
-<script src="app.js?v=6"></script>
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-head mono"><span>PARAMETERS FOR THIS CHAT</span><span id="sheetmark" class="sheetmark"></span></div>
+  <div id="sheetrows" class="sheetrows"></div>
+  <div class="sheet-foot mono"><button id="sheetreset" class="sheetreset">RESET TO MODEL DEFAULTS</button><button id="sheetclose" class="sheetreset">CLOSE</button></div>
+</div>
+
+<script src="app.js?v=7"></script>
 </body>
 </html>
