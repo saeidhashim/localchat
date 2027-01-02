@@ -120,10 +120,10 @@ header{position:relative;z-index:3;height:74px;flex:0 0 74px;display:flex;align-
 .u{display:flex;justify-content:flex-end}
 .u .bub{
   border:1px solid rgba(255,255,255,.09);background:rgba(255,255,255,.04);border-radius:13px;
-  padding:11px 15px;font-size:13.5px;color:#CFCFD8;max-width:78%;
+  padding:11px 15px;font-size:calc(13.5px * var(--tscale,1));color:#CFCFD8;max-width:78%;
   white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;
 }
-.a{font-size:15px;line-height:1.8;color:#E4E4EC;word-break:break-word;overflow-wrap:anywhere}
+.a{font-size:calc(15px * var(--tscale,1));line-height:1.8;color:#E4E4EC;word-break:break-word;overflow-wrap:anywhere}
 .a p{margin-bottom:11px;white-space:pre-wrap}
 .a p:last-child{margin-bottom:0}
 .a .err{color:#9C8F8F;font-size:13.5px;line-height:1.7}
@@ -457,4 +457,22 @@ body.focus header{display:none}
 .sr{
   position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;
   clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;
+}
+
+/* ---- dim, undo, rename ---- */
+.dim{position:fixed;inset:0;background:#000;pointer-events:none;z-index:34;opacity:0;transition:opacity .25s}
+.undo{
+  position:fixed;left:16px;bottom:16px;z-index:44;
+  display:flex;align-items:center;gap:14px;padding:9px 13px;border-radius:9px;
+  background:#0a0a0f;border:1px solid rgba(255,255,255,.13);
+  font-size:8px;letter-spacing:.18em;color:#8E8E9C;
+}
+.undo[hidden]{display:none}
+.undobtn{font-family:'JetBrains Mono',monospace;font-size:8px;letter-spacing:.18em;color:#EDEDF4}
+.undobtn:hover{color:#fff}
+.drawer .dr.sel{background:rgba(255,255,255,.06)}
+.drawer .dr.on.sel{background:rgba(255,255,255,.09)}
+.rename{
+  flex:1;min-width:0;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.3);
+  color:#fff;font-size:8px;letter-spacing:.1em;padding:1px 0;outline:0;
 }
