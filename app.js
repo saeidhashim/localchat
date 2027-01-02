@@ -21,7 +21,7 @@
     slash: $('slash'), sheet: $('sheet'), sheetrows: $('sheetrows'), sheetmark: $('sheetmark'),
     sheetreset: $('sheetreset'), sheetclose: $('sheetclose'),
     countretry: $('countretry'), live: $('live'),
-    undo: $('undo'), undotext: $('undotext'), undobtn: $('undobtn'), dim: $('dim'), attach: $('attach'), attachname: $('attachname'), attachx: $('attachx'),
+    undo: $('undo'), undotext: $('undotext'), undobtn: $('undobtn'), dim: $('dim'), ctx: $('ctx'), attach: $('attach'), attachname: $('attachname'), attachx: $('attachx'),
     newchatkey: $('newchatkey')
   };
 
@@ -89,6 +89,9 @@
     data = migrate(data);
     if (data.settings && typeof data.settings === 'object') {
       store.settings.model = data.settings.model || null;
+      if (typeof data.settings.type === 'number') store.settings.type = data.settings.type;
+      if (typeof data.settings.dim === 'number') store.settings.dim = data.settings.dim;
+      if (data.settings.slots && typeof data.settings.slots === 'object') store.settings.slots = data.settings.slots;
     }
     if (data.current && Array.isArray(data.current.messages)) {
       store.current = {
@@ -110,6 +113,7 @@
     if (!store.current.model) store.current.model = store.settings.model;
     if (typeof store.settings.type !== 'number') store.settings.type = 0;
     if (typeof store.settings.dim !== 'number') store.settings.dim = 0;
+    if (!store.settings.slots || typeof store.settings.slots !== 'object') store.settings.slots = {};
     store.rev = typeof data.rev === 'number' ? data.rev : 0;
     if (wasVersion !== SCHEMA) saveStore(true); // the shape on disk is the shape it loads
   }
@@ -626,7 +630,9 @@
       opt.dataset.model = name;
       opt.setAttribute('role', 'option');
       opt.setAttribute('aria-selected', name === current ? 'true' : 'false');
-      opt.innerHTML = '<span class="dot"></span><span class="nm">' + esc(name.toUpperCase()) + '</span>';
+      const slot = Object.keys(store.settings.slots || {}).find((k) => store.settings.slots[k] === name);
+      opt.innerHTML = '<span class="dot"></span><span class="nm">' + esc(name.toUpperCase()) + '</span>' +
+        (slot ? '<span class="slot mono">' + slot + '</span>' : '');
       ui.menu.appendChild(opt);
     });
   }
@@ -1113,6 +1119,91 @@
     ui.dim.style.opacity = String((store.settings.dim || 0) * 0.14);
   }
 
+  // 2.6: nine slots, pinned once, then a single chord
+  function pinSlot() {
+    const m = model();
+    if (!m) return openMenu();
+    const slots = store.settings.slots || (store.settings.slots = {});
+    const used = Object.keys(slots).map(Number);
+    let slot = 1;
+    while (slot <= 9 && used.includes(slot) && slots[slot] !== m) slot += 1;
+    if (slot > 9) slot = 1;
+    slots[slot] = m;
+    saveStore(true);
+    if (ui.menu.hidden === false) buildMenu();
+    flashNote('PINNED ' + m.toUpperCase() + ' TO ' + slot);
+  }
+
+  function useSlot(n) {
+    const slots = store.settings.slots || {};
+    const name = slots[n];
+    if (!name) {
+      flashNote('SLOT ' + n + ' IS EMPTY');
+      return;
+    }
+    if (S.models.length && !S.models.includes(name)) {
+      flashNote('SLOT ' + n + ' IS NOT INSTALLED');
+      return;
+    }
+    chooseModel(name);
+    flashNote('SLOT ' + n + ' · ' + name.toUpperCase());
+  }
+
+  // 4.8: keep it warm, or let it go
+  async function modelLife(keep) {
+    const m = model();
+    if (!m) return openMenu();
+    try {
+      await fetch(OLLAMA + '/api/generate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: m, keep_alive: keep, stream: false })
+      });
+      flashNote(keep === 0 ? 'MODEL UNLOADED' : 'MODEL KEPT WARM');
+      setTimeout(fetchLoaded, 600);
+    } catch (err) {
+      flashNote('COULD NOT REACH OLLAMA');
+    }
+  }
+
+  // 3.6: a copy of a chat, to carry on with a different model
+  function duplicateChat(id) {
+    const source = chatById(id);
+    if (!source) return;
+    const copy = {
+      id: Math.random().toString(36).slice(2) + Date.now().toString(36),
+      created: Date.now(),
+      model: source.model,
+      system: source.system || '',
+      params: Object.assign({}, source.params || {}),
+      title: (source.title || chatTitle(source)) + ' copy',
+      messages: source.messages.map((m) => Object.assign({}, m))
+    };
+    store.history.unshift(copy);
+    store.history = store.history.slice(0, MAX_HISTORY);
+    saveStore(true);
+    if (!ui.drawer.hidden) paintDrawer();
+    flashNote('CHAT DUPLICATED');
+  }
+
+  /* the drawer's right-click menu */
+  let ctxId = null;
+  function openCtx(x, y, id) {
+    ctxId = id;
+    ui.ctx.innerHTML =
+      '<button class="ctxrow" data-act="dup">DUPLICATE</button>' +
+      '<button class="ctxrow" data-act="ren">RENAME</button>' +
+      '<button class="ctxrow" data-act="del">DELETE</button>';
+    ui.ctx.style.left = Math.min(x, window.innerWidth - 150) + 'px';
+    ui.ctx.style.top = Math.min(y, window.innerHeight - 110) + 'px';
+    ui.ctx.hidden = false;
+  }
+
+  function closeCtx() {
+    ui.ctx.hidden = true;
+    ctxId = null;
+  }
+
   function toggleFocus() {
     document.body.classList.toggle('focus');
   }
@@ -1137,6 +1228,10 @@
     { id: 'typedown', title: 'Type size down', keys: 'ctrl -', run: () => stepType(-1) },
     { id: 'typereset', title: 'Reset type size', keys: 'ctrl 0', run: () => setType(0) },
     { id: 'dim', title: 'Dim the page', keys: 'ctrl shift down', run: () => stepDim(1) },
+    { id: 'slots', title: 'Switch to a slotted model (Ctrl 1-9)', keys: 'ctrl 1', run: () => useSlot(1) },
+    { id: 'pin', title: 'Pin this model to a slot', keys: '', run: () => pinSlot() },
+    { id: 'warm', title: 'Warm the model', keys: '', run: () => modelLife(-1) },
+    { id: 'unload', title: 'Unload the model', keys: '', run: () => modelLife(0) },
     { id: 'clear', title: 'Clear the thread', keys: '', run: () => clearThread() }
   ];
 
@@ -1732,6 +1827,18 @@
 
   ui.input.addEventListener('input', grow);
   ui.input.addEventListener('keydown', (event) => {
+    // Up in an empty bar brings the last thing he said back for editing
+    if (event.key === 'ArrowUp' && !ui.input.value.trim() && ui.slash.hidden) {
+      const list = messages();
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        if (list[i].role === 'user') {
+          event.preventDefault();
+          ui.input.value = list[i].content;
+          grow();
+          return;
+        }
+      }
+    }
     if (!ui.slash.hidden) {
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         event.preventDefault();
@@ -1793,6 +1900,31 @@
       openChat(id);
       if (!ui.drawer.hidden) toggleDrawer();
     }, 220);
+  });
+
+  ui.drawer.addEventListener('contextmenu', (event) => {
+    const row = event.target.closest('.dr');
+    if (!row) return;
+    event.preventDefault();
+    openCtx(event.clientX, event.clientY, row.dataset.id);
+  });
+
+  ui.ctx.addEventListener('click', (event) => {
+    const btn = event.target.closest('.ctxrow');
+    if (!btn || !ctxId) return;
+    const id = ctxId;
+    const act = btn.dataset.act;
+    closeCtx();
+    if (act === 'dup') duplicateChat(id);
+    else if (act === 'del') deleteChat(id);
+    else if (act === 'ren') {
+      const row = drawerRows().find((r) => r.dataset.id === id);
+      if (row) startRename(row);
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    if (!ui.ctx.hidden && !event.target.closest('#ctx')) closeCtx();
   });
 
   ui.drawer.addEventListener('dblclick', (event) => {
@@ -2018,7 +2150,15 @@
     }
 
     // one loop decides every chord
-    const hit = COMMANDS.find((c) => c.keys && c.keys === chordOf(event));
+    const chord = chordOf(event);
+    // 2.6: ctrl and a digit is a slot, and the digit decides which one
+    const slot = chord.match(/^ctrl ([1-9])$/);
+    if (slot) {
+      event.preventDefault();
+      useSlot(Number(slot[1]));
+      return;
+    }
+    const hit = COMMANDS.find((c) => c.keys && c.keys === chord);
     if (hit) {
       event.preventDefault();
       hit.run();
