@@ -9,8 +9,8 @@
 <title>localchat</title>
 <link rel="preload" href="fonts/InterTight.woff2?v=5" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/JetBrainsMono.woff2?v=5" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="fonts/fonts.css?v=9">
-<link rel="stylesheet" href="app.css?v=9">
+<link rel="stylesheet" href="fonts/fonts.css?v=10">
+<link rel="stylesheet" href="app.css?v=10">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23040406'/%3E%3Cellipse cx='16' cy='21' rx='11' ry='5' fill='%23ffffff' opacity='.9'/%3E%3C/svg%3E">
 </head>
@@ -66,6 +66,8 @@
 </div>
 
 <div id="drawer" class="drawer" hidden></div>
+<div id="undo" class="undo mono" hidden><span id="undotext"></span><button id="undobtn" class="undobtn" type="button">UNDO</button></div>
+<div id="dim" class="dim" aria-hidden="true"></div>
 
 <div id="palette" class="palette" hidden>
   <input id="palinput" class="palinput mono" type="text" placeholder="TYPE A COMMAND" autocomplete="off" spellcheck="false" aria-label="Command">
@@ -81,6 +83,6 @@
   <div class="sheet-foot mono"><button id="sheetreset" class="sheetreset">RESET TO MODEL DEFAULTS</button><button id="sheetclose" class="sheetreset">CLOSE</button></div>
 </div>
 
-<script src="app.js?v=9"></script>
+<script src="app.js?v=10"></script>
 </body>
 </html>
