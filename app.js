@@ -20,7 +20,8 @@
     palrows: $('palrows'), palfoot: $('palfoot'), keysSheet: $('keyssheet'), keysgrid: $('keysgrid'),
     slash: $('slash'), sheet: $('sheet'), sheetrows: $('sheetrows'), sheetmark: $('sheetmark'),
     sheetreset: $('sheetreset'), sheetclose: $('sheetclose'),
-    countretry: $('countretry'), live: $('live'), attach: $('attach'), attachname: $('attachname'), attachx: $('attachx'),
+    countretry: $('countretry'), live: $('live'),
+    undo: $('undo'), undotext: $('undotext'), undobtn: $('undobtn'), dim: $('dim'), attach: $('attach'), attachname: $('attachname'), attachx: $('attachx'),
     newchatkey: $('newchatkey')
   };
 
@@ -107,6 +108,8 @@
         .slice(0, MAX_HISTORY);
     }
     if (!store.current.model) store.current.model = store.settings.model;
+    if (typeof store.settings.type !== 'number') store.settings.type = 0;
+    if (typeof store.settings.dim !== 'number') store.settings.dim = 0;
     store.rev = typeof data.rev === 'number' ? data.rev : 0;
     if (wasVersion !== SCHEMA) saveStore(true); // the shape on disk is the shape it loads
   }
@@ -902,6 +905,8 @@
       S.image = null;
       S.imageName = '';
       paintAttach();
+    applyType();
+    applyDim();
     }
     messages().push(pending);
     saveStore(true);
@@ -926,6 +931,8 @@
       S.image = data.slice(data.indexOf(',') + 1);
       S.imageName = file.name || 'pasted image';
       paintAttach();
+    applyType();
+    applyDim();
       ui.input.focus();
     };
     reader.readAsDataURL(file);
@@ -1076,6 +1083,36 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   }
 
+  // 9.3: type size in steps, remembered
+  function setType(step) {
+    const v = Math.max(-2, Math.min(4, step));
+    store.settings.type = v;
+    saveStore(true);
+    applyType();
+    flashNote('TYPE ' + (v === 0 ? 'NORMAL' : (v > 0 ? '+' + v : String(v))));
+  }
+
+  function stepType(delta) {
+    setType((store.settings.type || 0) + delta);
+  }
+
+  function applyType() {
+    document.documentElement.style.setProperty('--tscale', String(1 + (store.settings.type || 0) * 0.06));
+  }
+
+  // 9.7: the night dimmer, in steps below normal
+  function stepDim(delta) {
+    const v = ((store.settings.dim || 0) + delta + 4) % 4;
+    store.settings.dim = v;
+    saveStore(true);
+    applyDim();
+    flashNote(v === 0 ? 'NO DIM' : 'DIM ' + v);
+  }
+
+  function applyDim() {
+    ui.dim.style.opacity = String((store.settings.dim || 0) * 0.14);
+  }
+
   function toggleFocus() {
     document.body.classList.toggle('focus');
   }
@@ -1093,13 +1130,20 @@
     { id: 'copyall', title: 'Copy the whole thread', keys: 'ctrl shift c', run: () => copyText(transcript()) },
     { id: 'print', title: 'Print', keys: 'ctrl p', run: () => window.print() },
     { id: 'continue', title: 'Continue the last reply', keys: 'ctrl enter', run: () => continueLast() },
+    { id: 'switch', title: 'Quick switch', keys: 'ctrl shift k', run: () => openSwitcher() },
+    { id: 'jump', title: 'Jump to a turn', keys: 'ctrl g', run: () => openJump() },
+    { id: 'last', title: 'Open the last chat', keys: 'ctrl shift o', run: () => openLastChat() },
+    { id: 'typeup', title: 'Type size up', keys: 'ctrl =', run: () => stepType(1) },
+    { id: 'typedown', title: 'Type size down', keys: 'ctrl -', run: () => stepType(-1) },
+    { id: 'typereset', title: 'Reset type size', keys: 'ctrl 0', run: () => setType(0) },
+    { id: 'dim', title: 'Dim the page', keys: 'ctrl shift down', run: () => stepDim(1) },
     { id: 'clear', title: 'Clear the thread', keys: '', run: () => clearThread() }
   ];
 
   const chordOf = (event) => [
     event.ctrlKey || event.metaKey ? 'ctrl' : '',
     event.ctrlKey || event.metaKey ? (event.shiftKey ? 'shift' : '') : '',
-    event.key.toLowerCase()
+    event.key.toLowerCase().replace('arrow', '')
   ].filter(Boolean).join(' ');
 
   function fuzzy(command, query) {
@@ -1152,14 +1196,84 @@
         rows.push('<div class="dh">' + day + '</div>');
         lastDay = day;
       }
-      const first = chat.messages[0];
-      const title = ((first && first.content) || 'empty chat').replace(/\s+/g, ' ').slice(0, 46);
+      const first = chat.messages.find((m) => m.role === 'user') || chat.messages[0];
+      const title = (chat.title || (first && first.content) || 'empty chat').replace(/\s+/g, ' ').slice(0, 46);
       rows.push(
         '<div class="dr' + (chat.id === store.current.id ? ' on' : '') + '" data-id="' + chat.id +
-        '"><span>' + esc(title) + '</span><span class="m">' + esc((chat.model || '').toUpperCase()) + '</span></div>'
+        '"><span class="dt">' + esc(title) + '</span><span class="m">' + esc((chat.model || '').toUpperCase()) + '</span></div>'
       );
     });
     ui.drawer.innerHTML = rows.join('');
+    drawerSel = 0;
+    markDrawerSel();
+  }
+
+  let drawerSel = 0;
+  const drawerRows = () => Array.from(ui.drawer.querySelectorAll('.dr'));
+
+  function markDrawerSel() {
+    drawerRows().forEach((row, i) => row.classList.toggle('sel', i === drawerSel));
+  }
+
+  // 3.1: delete, with five seconds to take it back
+  let undoTimer = 0;
+  function deleteChat(id) {
+    if (id === store.current.id) {
+      flashNote('THAT IS THE CHAT YOU ARE IN');
+      return;
+    }
+    const at = store.history.findIndex((c) => c.id === id);
+    if (at === -1) return;
+    const [gone] = store.history.splice(at, 1);
+    saveStore(true);
+    paintDrawer();
+    ui.undotext.textContent = 'CHAT DELETED';
+    ui.undo.hidden = false;
+    clearTimeout(undoTimer);
+    const put = () => {
+      store.history.splice(at, 0, gone);
+      store.history = store.history.slice(0, MAX_HISTORY);
+      saveStore(true);
+      paintDrawer();
+    };
+    ui.undobtn.onclick = () => {
+      put();
+      ui.undo.hidden = true;
+      clearTimeout(undoTimer);
+    };
+    undoTimer = setTimeout(() => {
+      ui.undo.hidden = true;
+    }, 5000);
+  }
+
+  // 3.2: double-click to rename
+  function startRename(row) {
+    const id = row.dataset.id;
+    const chat = chatById(id);
+    if (!chat) return;
+    const span = row.querySelector('.dt');
+    const input = document.createElement('input');
+    input.className = 'rename mono';
+    input.value = span.textContent;
+    span.replaceWith(input);
+    input.focus();
+    input.select();
+    const done = (save) => {
+      if (save && input.value.trim()) chat.title = input.value.trim().slice(0, 60);
+      saveStore(true);
+      paintDrawer();
+    };
+    input.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        done(true);
+      } else if (event.key === 'Escape') {
+        event.preventDefault();
+        done(false);
+      }
+      event.stopPropagation();
+    });
+    input.addEventListener('blur', () => done(true));
   }
 
   function openChat(id) {
@@ -1243,6 +1357,32 @@
 
   function paintPalette() {
     const query = ui.palinput.value;
+    if (palMode === 'chats') {
+      const q = query.trim().toLowerCase();
+      palHits = [store.current, ...store.history]
+        .filter((c) => c.messages.length)
+        .filter((c) => !q || chatTitle(c).toLowerCase().includes(q))
+        .slice(0, 24)
+        .map((c) => ({ chatId: c.id, title: chatTitle(c), model: c.model || '' }));
+      if (palAt >= palHits.length) palAt = 0;
+      ui.palrows.innerHTML = palHits
+        .map((h, i) =>
+          '<button class="palrow mono' + (i === palAt ? ' cursor' : '') + '" data-i="' + i + '">' +
+          '<span class="t">' + esc(h.title) + '</span><span class="k">' + esc((h.model || '').toUpperCase()) +
+          '</span></button>'
+        )
+        .join('');
+      const n = palHits.length;
+      ui.palfoot.textContent = (n === 1 ? '1 CHAT' : n + ' CHATS') + ' · ↑↓ MOVE · ENTER OPEN';
+      return;
+    }
+    if (palMode === 'jump') {
+      const n = messages().length;
+      ui.palrows.innerHTML = '<div class="palfoot mono">' + n + ' TURNS IN THIS CHAT</div>';
+      ui.palfoot.textContent = 'TYPE A NUMBER · ENTER TO JUMP';
+      palHits = [];
+      return;
+    }
     if (palMode === 'search') {
       palHits = searchAll(query);
       if (palAt >= palHits.length) palAt = 0;
@@ -1282,6 +1422,39 @@
     ui.palinput.focus();
   }
 
+  // 2.2: the same overlay, chats instead of actions
+  function openSwitcher() {
+    palMode = 'chats';
+    ui.palinput.placeholder = 'SWITCH CHAT';
+    ui.palette.hidden = false;
+    document.body.classList.add('pal-open');
+    ui.palinput.value = '';
+    palAt = 0;
+    paintPalette();
+    ui.palinput.focus();
+  }
+
+  // 2.7: one mono field, a number, and that turn is under the bar
+  function openJump() {
+    palMode = 'jump';
+    ui.palinput.placeholder = 'TURN NUMBER';
+    ui.palette.hidden = false;
+    document.body.classList.add('pal-open');
+    ui.palinput.value = '';
+    palAt = 0;
+    paintPalette();
+    ui.palinput.focus();
+  }
+
+  function openLastChat() {
+    const last = store.history[0];
+    if (last) {
+      openChat(last.id);
+      return;
+    }
+    if (store.current.messages.length) flashNote('THIS IS THE ONLY CHAT');
+  }
+
   function openSearch(query) {
     palMode = 'search';
     ui.palinput.placeholder = 'SEARCH EVERY CHAT';
@@ -1300,6 +1473,21 @@
   }
 
   function runPaletteRow() {
+    if (palMode === 'jump') {
+      const n = parseInt(ui.palinput.value, 10);
+      if (!n) return;
+      closePalette();
+      focusTurnAt(Math.min(n - 1, messages().length - 1));
+      flashTurn(Math.min(n - 1, messages().length - 1));
+      return;
+    }
+    if (palMode === 'chats') {
+      const hit = palHits[palAt];
+      if (!hit) return;
+      closePalette();
+      openChat(hit.chatId);
+      return;
+    }
     if (palMode === 'search') {
       const hit = palHits[palAt];
       if (!hit) return;
@@ -1594,11 +1782,24 @@
 
   ui.ohcopy.addEventListener('click', () => copyText(ui.ohcode.textContent, ui.ohcopy));
 
+  // a single click opens; a double click renames, so the open waits to see which it is
+  let rowClick = 0;
   ui.drawer.addEventListener('click', (event) => {
     const row = event.target.closest('.dr');
+    if (!row || event.target.classList.contains('rename')) return;
+    const id = row.dataset.id;
+    clearTimeout(rowClick);
+    rowClick = setTimeout(() => {
+      openChat(id);
+      if (!ui.drawer.hidden) toggleDrawer();
+    }, 220);
+  });
+
+  ui.drawer.addEventListener('dblclick', (event) => {
+    const row = event.target.closest('.dr');
     if (!row) return;
-    openChat(row.dataset.id);
-    if (!ui.drawer.hidden) toggleDrawer();
+    clearTimeout(rowClick);
+    startRename(row);
   });
 
   ui.palinput.addEventListener('input', () => {
@@ -1698,6 +1899,8 @@
     S.image = null;
     S.imageName = '';
     paintAttach();
+    applyType();
+    applyDim();
     ui.input.focus();
   });
 
@@ -1784,10 +1987,34 @@
       closeKeys();
       return;
     }
-    if (!ui.drawer.hidden && event.key === 'Escape') {
-      event.preventDefault();
-      toggleDrawer();
-      return;
+    if (!ui.drawer.hidden && !event.target.classList.contains('rename')) {
+      const rows = drawerRows();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        toggleDrawer();
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (rows.length) {
+          drawerSel = event.key === 'ArrowDown' ? (drawerSel + 1) % rows.length : (drawerSel - 1 + rows.length) % rows.length;
+          markDrawerSel();
+          rows[drawerSel].scrollIntoView({ block: 'nearest' });
+        }
+        return;
+      }
+      if (event.key === 'Enter' && rows[drawerSel]) {
+        event.preventDefault();
+        const id = rows[drawerSel].dataset.id;
+        openChat(id);
+        toggleDrawer();
+        return;
+      }
+      if (event.key === 'Delete' && rows[drawerSel]) {
+        event.preventDefault();
+        deleteChat(rows[drawerSel].dataset.id);
+        return;
+      }
     }
 
     // one loop decides every chord
@@ -1821,6 +2048,8 @@
         S.image = null;
         S.imageName = '';
         paintAttach();
+    applyType();
+    applyDim();
         return;
       }
       if (!ui.menu.hidden) closeMenu();
@@ -1902,6 +2131,8 @@
     // 10.20: a copy opened from disk has no origin worth printing
     ui.ohint.hidden = !/^https?:/i.test(location.origin);
     paintAttach();
+    applyType();
+    applyDim();
     ui.ohcode.textContent = allowCommand(location.origin);
     grow();
     ui.input.focus();
