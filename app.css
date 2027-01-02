@@ -476,3 +476,17 @@ body.focus header{display:none}
   flex:1;min-width:0;background:none;border:0;border-bottom:1px solid rgba(255,255,255,.3);
   color:#fff;font-size:8px;letter-spacing:.1em;padding:1px 0;outline:0;
 }
+
+/* ---- the drawer's right-click menu, the slot number ---- */
+.ctx{
+  position:fixed;z-index:55;min-width:140px;padding:5px;border-radius:10px;
+  background:#0a0a0f;border:1px solid rgba(255,255,255,.13);
+  box-shadow:0 20px 50px rgba(0,0,0,.8);
+}
+.ctx[hidden]{display:none}
+.ctxrow{
+  display:block;width:100%;text-align:left;padding:7px 10px;border-radius:7px;
+  font-family:'JetBrains Mono',monospace;font-size:8px;letter-spacing:.18em;color:#B7B7C4;
+}
+.ctxrow:hover{background:rgba(255,255,255,.07);color:#fff}
+.opt .slot{font-size:7px;letter-spacing:.1em;color:#5A5A68;flex:0 0 auto}
